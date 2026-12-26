@@ -1,6 +1,6 @@
 'use strict';
 
-// The server's own page: the same cards and charts the apps draw, plus the
+// The server's own page: the average, every subscription with its limits, and the
 // sign-ins. Everything that came from a provider is written with textContent,
 // never as markup.
 
@@ -22,12 +22,6 @@ const $ = id => document.getElementById(id);
 
 let state = null;
 let timer = null;
-let chartCount = 0;
-
-/** How far back the combined chart looks; the per-window charts follow their cycle. */
-const RANGES = [{ label: '24h', days: 1 }, { label: '7d', days: 7 }, { label: '35d', days: 35 }];
-let combinedDays = 35;
-
 // ---- Small helpers --------------------------------------------------------
 
 function el(tag, className, text) {
@@ -78,10 +72,6 @@ async function api(method, path, body) {
   return answer;
 }
 
-function severity(percent) {
-  return percent <= 15 ? 'critical' : percent <= 40 ? 'warning' : 'normal';
-}
-
 function span(ms) {
   const minutes = Math.floor(ms / 60_000);
   const hours = Math.floor(minutes / 60);
@@ -100,11 +90,10 @@ function ago(iso) {
 
 const percentText = value => Math.round(value) + '%';
 
-const dayFormat = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
-const momentFormat = new Intl.DateTimeFormat(undefined, {
-  day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
-});
-const clockFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+// English like the rest of the page, whatever the browser's language.
+const dayFormat = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+const weekdayFormat = new Intl.DateTimeFormat('en-GB', { weekday: 'short' });
+const clockFormat = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
 
 /**
  * Round times along the bottom: as many as fit without crowding, on the hour
@@ -113,7 +102,7 @@ const clockFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute
 function ticks(from, to, plotWidth) {
   const hour = 3_600_000;
   const steps = [hour / 4, hour / 2, hour, 3 * hour, 6 * hour, 12 * hour, DAY, 2 * DAY, 7 * DAY];
-  const most = Math.max(2, Math.floor(plotWidth / 90));
+  const most = Math.max(2, Math.floor(plotWidth / 74));
   const step = steps.find(candidate => (to - from) / candidate <= most) || 14 * DAY;
 
   // Steps are aligned to local midnight, so "6h" lands on 00, 06, 12, 18.
@@ -124,12 +113,11 @@ function ticks(from, to, plotWidth) {
     if (at < from) continue;
     const local = new Date(at);
     const atMidnight = local.getHours() === 0 && local.getMinutes() === 0;
-    list.push({ at, text: step < DAY && !atMidnight ? clockFormat.format(at) : dayFormat.format(at) });
+    list.push({ at, text: step < DAY && !atMidnight ? clockFormat.format(at) : (to - from <= 15 * DAY ? weekdayFormat : dayFormat).format(at) });
   }
   return list;
 }
 
-/** A window that refills within a week charts a week; anything slower, five weeks. */
 /** "Claude", "Claude · Work", or "Claude #2" for an added account with no name. */
 function accountName(usage) {
   const provider = PROVIDERS.find(p => p.key === usage.id);
@@ -176,36 +164,6 @@ function evenPercent(window, now = Date.now()) {
   return left / length * 100;
 }
 
-/** Ahead of pace runs out before the reset; under pace has room to spare. Five points either way is on pace. */
-function paceOf(window, now = Date.now()) {
-  const even = evenPercent(window, now);
-  if (even == null || window.remainingPercent == null) return null;
-  const gap = window.remainingPercent - even;
-  return gap < -5 ? 'ahead' : gap > 5 ? 'under' : 'on';
-}
-
-const PACE = {
-  ahead: { text: 'ahead of pace', title: 'Used faster than an even spread: at this rate it runs out before it resets.' },
-  on: { text: 'on pace', title: 'About what an even spread over the cycle would leave.' },
-  under: { text: 'under pace', title: 'Used slower than an even spread: room to spare before it resets.' },
-};
-
-/** The bar with a tick where an even spread would be, as in the cards and the list. */
-function meterWithPace(percent, tone, window) {
-  const meter = el('div', 'meter');
-  const fill = el('div', 'fill-' + tone);
-  fill.style.width = Math.min(Math.max(percent, 0), 100) + '%';
-  meter.append(fill);
-  const even = evenPercent(window);
-  if (even != null) {
-    const tick = el('span', 'pace-tick');
-    tick.style.left = even + '%';
-    tick.title = `Even pace: ${percentText(even)} left`;
-    meter.append(tick);
-  }
-  return meter;
-}
-
 // ---- Burn rate and forecast -------------------------------------------------
 
 const HOUR = 3_600_000;
@@ -218,69 +176,6 @@ let burnHours = (() => {
 
 /** A week of readings in full, for burn rates; the long series are thinned out. */
 let recent = {};
-
-// Limits left out of the cards and the closest-to-empty list, as the server
-// keeps them for every app ("account|label"); and the cards whose hidden
-// limits have been opened up here.
-const hiddenLimits = () => new Set((state && state.hiddenLimits) || []);
-const showingHidden = new Set();
-
-/**
- * A limit's own menu, on a right-click or a long press: hide it from the apps'
- * overviews, or show it there again. Kept out of sight otherwise, so the cards
- * are not lined with buttons hardly anyone needs.
- */
-function hideMenu(block, key, label, hidden) {
-  const open = (x, y) => {
-    closeMenu();
-    const menu = el('div', 'limit-menu');
-    menu.setAttribute('role', 'menu');
-    const item = el('button', null, hidden ? `Show ${label} in the overview` : `Hide ${label} from the overview`);
-    item.type = 'button';
-    item.setAttribute('role', 'menuitem');
-    item.addEventListener('click', async () => {
-      closeMenu();
-      try {
-        state.hiddenLimits = await api(hidden ? 'DELETE' : 'PUT', '/hidden?limit=' + encodeURIComponent(key));
-        renderUsage();
-      } catch (problem) {
-        $('status').textContent = problem.message;
-      }
-    });
-    menu.append(item);
-    document.body.append(menu);
-    const room = menu.getBoundingClientRect();
-    menu.style.left = Math.min(x, window.innerWidth - room.width - 8) + 'px';
-    menu.style.top = Math.min(y, window.innerHeight - room.height - 8) + 'px';
-    item.focus();
-  };
-
-  block.addEventListener('contextmenu', event => {
-    event.preventDefault();
-    open(event.clientX, event.clientY);
-  });
-
-  // A long press on a touch screen, which has no right-click.
-  let timer = null;
-  block.addEventListener('pointerdown', event => {
-    if (event.pointerType !== 'touch') return;
-    const { clientX: x, clientY: y } = event;
-    timer = setTimeout(() => { timer = null; open(x, y); }, 550);
-  });
-  for (const type of ['pointerup', 'pointercancel', 'pointermove']) {
-    block.addEventListener(type, () => { if (timer) clearTimeout(timer); timer = null; });
-  }
-}
-
-function closeMenu() {
-  for (const menu of document.querySelectorAll('.limit-menu')) menu.remove();
-}
-
-document.addEventListener('pointerdown', event => {
-  if (!event.target.closest('.limit-menu')) closeMenu();
-});
-document.addEventListener('keydown', event => { if (event.key === 'Escape') closeMenu(); });
-window.addEventListener('scroll', closeMenu, { passive: true });
 
 /** How far back the usual rate looks: long enough to take in the nights. */
 const USUAL_HOURS = 7 * 24;
@@ -315,7 +210,7 @@ function rateOver(points, hours, now = Date.now()) {
 
 /**
  * One window and how fast it is being spent: the recent rate (over the hours
- * picked below the cards) and the usual one (over the week). The forecast
+ * picked in the menu) and the usual one (over the week). The forecast
  * leaves now at the recent rate and eases into the usual one,
  *
  *   rate(t) = usual + (recent - usual) * e^(-t / ease)
@@ -406,20 +301,6 @@ function sampled(tracks, from, to, value) {
     }
   }
   return [...times].sort((a, b) => a - b).map(t => [t, value(t)]);
-}
-
-/** The forecast for one window's card, or null with no readings to go on. */
-function forecastOf(window, points, now = Date.now()) {
-  const track = trackOf(window, points, now);
-  if (!track || !measured(track)) return null;
-  return {
-    recent: track.recent,
-    usual: track.usual,
-    level: track.level,
-    emptyAt: emptyAt(track, now + HORIZON),
-    reset: track.reset,
-    steps: (from, to) => sampled([track], from, to, t => levelAt(track, t)),
-  };
 }
 
 /**
@@ -514,536 +395,611 @@ function combinedForecast(snapshot, now = Date.now()) {
   };
 }
 
-const rateText = burn => (burn < 10 ? burn.toFixed(1) : Math.round(burn)) + '%/h';
-
-const whenFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
-const whenText = time => (time - Date.now() < 6 * DAY ? whenFormat : momentFormat).format(time);
-
-/**
- * "Burning 2.1%/h · usually 0.6%/h · empty in 3h 20m, Thu 21:54": the two rates
- * the forecast is drawn from, then where it ends up. `outcome` says how a
- * forecast that does not run dry ends. The apps word it the same way.
- */
-function burnLine(forecast, outcome, together = false) {
-  const line = el('p', 'hint burn');
-  if (!draining(forecast)) {
-    line.textContent = 'Not draining lately';
-    return line;
-  }
-  const parts = [];
-  if (forecast.recent != null) {
-    parts.push(forecast.recent > IDLE
-      ? `Burning ${rateText(forecast.recent)}${together ? ' together' : ''}`
-      : `Idle for the last ${burnHours}h`);
-  }
-  if (forecast.usual != null) parts.push(`${parts.length ? 'usually' : 'Usually'} ${rateText(forecast.usual)}`);
-  line.append(parts.join(' · ') + ' · ');
-  if (forecast.emptyAt != null) {
-    line.append(el('span', 'burn-empty', `empty in ${span(forecast.emptyAt - Date.now())}, ${whenText(forecast.emptyAt)}`));
-  } else {
-    line.append(outcome);
-  }
-  return line;
-}
-
-/** For the combined figure: when it all runs dry, or when the next window refills. */
-function combinedBurnLine(forecast) {
-  const nextLift = forecast.next ? `next lift ${whenText(forecast.next.reset)}, ${forecast.next.name} resets` : 'no reset reported';
-  if (forecast.emptyAt != null && forecast.next && forecast.emptyAt >= forecast.next.reset) {
-    return burnLine({ ...forecast, emptyAt: null }, nextLift);
-  }
-  return burnLine(forecast, nextLift);
-}
-
-function burnSwitch() {
-  const group = el('div', 'range');
-  group.setAttribute('role', 'group');
-  group.setAttribute('aria-label', 'Burn rate over');
-  group.append(el('span', 'range-label', 'Burn rate over'));
-  for (const hours of BURNS) {
-    const button = el('button', null, hours + 'h');
-    button.type = 'button';
-    button.setAttribute('aria-pressed', String(hours === burnHours));
-    button.addEventListener('click', () => {
-      burnHours = hours;
-      try { localStorage.setItem(BURN_KEY, String(hours)); } catch { /* For this page only, then. */ }
-      renderUsage();
-    });
-    group.append(button);
-  }
-  return group;
-}
-
-function chartDays(label) {
-  const match = /(?:^|\s)(\d+)\s*([mhd])$/.exec(label);
-  if (!match) return 35;
-  const unit = { m: 60_000, h: 3_600_000, d: DAY }[match[2]];
-  return Number(match[1]) * unit <= 7 * DAY ? 7 : 35;
-}
-
 // ---- Chart ----------------------------------------------------------------
 
-/**
- * One series of remaining-percent over time. A single line on a fixed 0-100
- * axis, so no legend: the heading above it says what it is.
- */
-function drawChart(host, points, days, title, window = null, forecast = null) {
-  host.replaceChildren();
-  const now = Date.now();
-  const visible = (points || []).filter(point => point[0] >= now - days * DAY);
+/** The level at a time: a reading holds until the next one. */
+function levelIn(points, time) {
+  let low = 0, high = points.length - 1;
+  while (high - low > 1) {
+    const middle = (low + high) >> 1;
+    if (points[middle][0] <= time) low = middle; else high = middle;
+  }
+  return points[high][0] <= time ? points[high][1] : points[low][1];
+}
 
-  if (visible.length < 2) {
-    host.classList.add('empty');
-    host.textContent = 'Collecting readings…';
+/**
+ * What is left over time, on a fixed 0-100 axis: the readings up to now, then the
+ * forecast on to the reset. As a spark it is the readings alone, with no axis.
+ */
+function drawChart(host, { name, points, days, left, state: tone, reset, period, empty, even, forecast, spark }) {
+  const now = Date.now();
+  const all = (points || []).filter(point => point[0] <= now);
+  if (all.length < 2) {
+    host.replaceChildren();
+    if (!spark) {
+      host.classList.add('waiting');
+      host.textContent = 'No history yet';
+    }
     return;
   }
-  host.classList.remove('empty');
+  host.classList.remove('waiting');
 
-  // The size comes from the stylesheet, which makes charts larger on a desk.
-  const width = Math.max(host.clientWidth, 240);
-  const height = Math.max(host.clientHeight, 100);
-  const left = 30, right = 6, top = 8, bottom = 18;
-  const plotWidth = width - left - right;
-  const plotHeight = height - top - bottom;
+  const width = Math.max(host.clientWidth, 60);
+  const height = Math.max(host.clientHeight, 20);
+  const pad = spark ? { left: 2, right: 5, top: 4, bottom: 4 } : { left: 30, right: 10, top: 12, bottom: 22 };
+  const from = Math.max(now - days * DAY, all[0][0]);
 
-  const from = visible[0][0];
-  const until = Math.max(now, visible[visible.length - 1][0]);
-
-  // With a forecast the chart runs on past now: half as far again as it looks
-  // back, or on to where it runs dry, but never past the reset or the chart's span.
-  let to = until;
-  if (forecast) {
-    to = until + Math.max((until - from) * 0.5, HOUR);
-    if (forecast.emptyAt != null) to = Math.max(to, forecast.emptyAt + (forecast.emptyAt - until) * 0.15);
-    to = Math.min(to, until + days * DAY);
-    if (forecast.reset && forecast.reset < to) to = forecast.reset;
-  }
-  const x = time => left + (time - from) / (to - from || 1) * plotWidth;
-  const y = percent => top + (1 - Math.min(Math.max(percent, 0), 100) / 100) * plotHeight;
-
-  const last = visible[visible.length - 1];
-  const tone = severity(last[1]);
-  const colour = getComputedStyle(document.documentElement).getPropertyValue('--' + tone).trim();
-
-  const root = svg('svg', {
-    viewBox: `0 0 ${width} ${height}`,
-    role: 'img',
-    'aria-label': `${title}: ${percentText(last[1])} left now, over the last ${days === 1 ? 'day' : days + ' days'}`
-      + (forecast && forecast.emptyAt != null ? `; at this rate empty ${whenText(forecast.emptyAt)}` : ''),
-  });
-
-  for (const level of [0, 50, 100]) {
-    root.append(svg('line', { class: 'grid', x1: left, x2: width - right, y1: y(level), y2: y(level) }));
-    const label = svg('text', { class: 'axis', x: left - 6, y: y(level) + 3, 'text-anchor': 'end' });
-    label.textContent = level;
-    root.append(label);
+  // On to the reset if it is near enough, and as far as it takes to see it run dry.
+  let to = now;
+  if (!spark && forecast) {
+    to = now + (now - from) * 0.5;
+    if (reset > now) to = Math.min(now + days * DAY, reset + (now - from) * 0.004);
+    else if (empty != null) to = Math.min(now + days * DAY, Math.max(to, empty + (empty - now) * 0.15));
   }
 
-  // "now" at the right edge, or where the forecast takes over.
-  const nowX = x(until);
-  const future = to > until;
-  const end = svg('text', { class: 'axis', x: nowX, y: height - 4, 'text-anchor': future ? 'middle' : 'end' });
-  end.textContent = 'now';
-  root.append(end);
-  if (future) root.append(svg('line', { class: 'now-line', x1: nowX, x2: nowX, y1: top, y2: top + plotHeight }));
+  const x = time => pad.left + (time - from) / (to - from || 1) * (width - pad.left - pad.right);
+  const y = level => pad.top + (1 - Math.min(Math.max(level, 0), 100) / 100) * (height - pad.top - pad.bottom);
+  const at = (time, level) => `${x(time).toFixed(1)},${y(level).toFixed(1)}`;
 
-  for (const tick of ticks(from, to, plotWidth)) {
-    const at = x(tick.at);
-    // Clear of the "now" and of the axis numbers at the left.
-    if (Math.abs(at - nowX) < 40 || at > width - right - 20 || at < left + 14) continue;
-    root.append(svg('line', { class: 'grid', x1: at, x2: at, y1: top + plotHeight, y2: top + plotHeight + 4 }));
-    const label = svg('text', { class: 'axis', x: at, y: height - 4, 'text-anchor': 'middle' });
-    label.textContent = tick.text;
-    root.append(label);
+  const root = svg('svg', { viewBox: `0 0 ${width} ${height}`, class: tone });
+  if (spark) root.setAttribute('aria-hidden', 'true');
+  else {
+    root.setAttribute('role', 'img');
+    root.setAttribute('aria-label', `${name}: ${percentText(left)} left`
+      + (tone === 'short' ? `, runs out ${when(empty)}` : ''));
+    drawAxes(root, { from, to, now, x, y, width, height, pad });
   }
 
-  // The level holds until the next reading, and after the last one until now.
-  const path = visible.map((point, index) => `${index ? 'L' : 'M'}${x(point[0]).toFixed(1)},${y(point[1]).toFixed(1)}`).join('')
-    + `L${x(until).toFixed(1)},${y(last[1]).toFixed(1)}`;
-
-  const gradientId = 'fade-' + (++chartCount);
-  const gradient = svg('linearGradient', { id: gradientId, x1: 0, x2: 0, y1: 0, y2: 1 });
-  gradient.append(
-    svg('stop', { offset: '0', 'stop-color': colour, 'stop-opacity': '0.32' }),
-    svg('stop', { offset: '1', 'stop-color': colour, 'stop-opacity': '0' }));
-  const defs = svg('defs');
-  defs.append(gradient);
-
+  // Steps, as a level holds until the next reading and jumps at a reset.
+  let level = levelIn(all, from);
+  let line = 'M' + at(from, level);
+  for (const point of all) {
+    if (point[0] <= from) continue;
+    line += 'L' + at(point[0], level) + 'L' + at(point[0], point[1]);
+    level = point[1];
+  }
+  line += 'L' + at(now, level) + 'L' + at(now, left);
   root.append(
-    defs,
-    svg('path', { d: `${path}L${x(until).toFixed(1)},${y(0)}L${x(from).toFixed(1)},${y(0)}Z`, fill: `url(#${gradientId})` }),
-    svg('path', { class: 'line', d: path, stroke: colour }));
+    svg('path', { class: 'area', d: `${line}L${at(now, 0)}L${at(from, 0)}Z` }),
+    svg('path', { class: 'line', d: line }));
 
-  // The forecast: the recent burn easing into the usual one, flat once dry,
-  // and back up to full at every reset that falls inside the chart.
-  if (future) {
-    const steps = forecast.steps(until, to);
-    root.append(svg('path', {
-      class: 'forecast',
-      d: steps.map((point, index) => `${index ? 'L' : 'M'}${x(point[0]).toFixed(1)},${y(point[1]).toFixed(1)}`).join(''),
-      stroke: colour,
-    }));
-
-    if (forecast.emptyAt != null && forecast.emptyAt < to) {
-      const ex = x(forecast.emptyAt);
-      root.append(svg('circle', { class: 'empty-dot', cx: ex, cy: y(0), r: 3.5, stroke: colour }));
-      const nearRight = ex > width - right - 90;
+  if (!spark && even && period && reset > now) {
+    // From full at the last reset to empty at the next.
+    const start = Math.max(from, reset - period), end = Math.min(to, reset);
+    const pace = time => (reset - time) / period * 100;
+    root.append(svg('line', { class: 'even', x1: x(start), y1: y(pace(start)), x2: x(end), y2: y(pace(end)) }));
+    if (x(end) - x(start) > 240) {
+      const middle = start + (end - start) * 0.3;
+      const above = levelIn(all, middle) < pace(middle);
       const label = svg('text', {
-        class: 'empty-label', x: nearRight ? ex - 6 : ex + 6, y: y(0) - 6,
-        'text-anchor': nearRight ? 'end' : 'start',
+        class: 'axis halo', x: x(middle) + (above ? 6 : -6), y: y(pace(middle)) + (above ? -7 : 14), 'text-anchor': above ? 'start' : 'end',
       });
-      label.textContent = 'empty ' + whenText(forecast.emptyAt);
+      label.textContent = 'even pace';
       root.append(label);
     }
   }
 
-  // The even spread through this cycle: from full at the last refill to empty
-  // at the next, drawn as far as now. Above it the window is being used fast.
-  const length = window && periodOf(window);
-  const reset = window && window.resetAt ? Date.parse(window.resetAt) : NaN;
-  if (length && reset > now && reset - now <= length) {
-    const start = Math.max(reset - length, from);
-    const level = time => (reset - time) / length * 100;
-    root.append(svg('line', {
-      class: 'even',
-      x1: x(start).toFixed(1), y1: y(level(start)).toFixed(1),
-      x2: x(to).toFixed(1), y2: y(level(to)).toFixed(1),
-    }));
+  const steps = to > now ? forecast(now, to) : [];
+  if (steps.length) {
+    root.append(svg('path', { class: 'forecast', d: steps.map((point, index) => (index ? 'L' : 'M') + at(point[0], point[1])).join('') }));
   }
+  if (!spark && tone === 'short' && empty < to) {
+    if (reset > now && reset <= to) root.append(svg('line', { class: 'dry', x1: x(empty), x2: x(reset), y1: y(0), y2: y(0) }));
+    root.append(svg('circle', { class: 'dry-dot', cx: x(empty), cy: y(0), r: 4 }));
+  }
+  root.append(svg('circle', { class: spark ? 'spark-dot' : 'now-dot', cx: x(now), cy: y(left), r: spark ? 3 : 5 }));
+  host.replaceChildren(root);
+  if (!spark) hoverLayer(host, root, { from, to, now, days, x, y, width, height, pad, read: time => (time <= now ? levelIn(all, time) : levelIn(steps, time)) });
+}
 
-  // Hover: a crosshair on the nearest reading and what it was.
-  const cross = svg('line', { class: 'cross', y1: top, y2: top + plotHeight, visibility: 'hidden' });
-  const dot = svg('circle', { class: 'dot', r: 4, fill: colour, visibility: 'hidden' });
-  root.append(cross, dot);
+function drawAxes(root, { from, to, now, x, y, width, height, pad }) {
+  for (const level of [0, 50, 100]) {
+    const label = svg('text', { class: 'axis', x: pad.left - 8, y: y(level) + 4, 'text-anchor': 'end' });
+    label.textContent = level;
+    root.append(svg('line', { class: 'grid', x1: pad.left, x2: width - pad.right, y1: y(level), y2: y(level) }), label);
+  }
+  for (const tick of ticks(from, to, width - pad.left - pad.right)) {
+    const place = x(tick.at);
+    if (place < pad.left + 14 || place > width - pad.right - 18 || Math.abs(place - x(now)) < 44) continue;
+    const label = svg('text', { class: 'axis', x: place, y: height - 4, 'text-anchor': 'middle' });
+    label.textContent = tick.text;
+    root.append(label);
+  }
+  const label = svg('text', { class: 'axis now', x: Math.min(x(now), width - pad.right - 12), y: height - 4, 'text-anchor': 'middle' });
+  label.textContent = 'now';
+  root.append(svg('line', { class: 'now-line', x1: x(now), x2: x(now), y1: pad.top, y2: height - pad.bottom }), label);
+}
 
+/** A crosshair under the pointer with the level and the time there. */
+function hoverLayer(host, root, { from, to, days, x, y, width, height, pad, read }) {
+  const cross = svg('g', { visibility: 'hidden' });
+  const line = svg('line', { class: 'now-line', y1: pad.top, y2: height - pad.bottom });
+  const dot = svg('circle', { class: 'hover-dot', r: 4 });
+  cross.append(line, dot);
+  root.append(cross);
   const tip = el('div', 'tip');
   tip.hidden = true;
+  host.append(tip);
 
-  function show(event) {
+  const show = event => {
     const box = root.getBoundingClientRect();
-    const time = from + (event.clientX - box.left - left * box.width / width) / (plotWidth * box.width / width) * (to - from);
-
-    let low = 0, high = visible.length - 1;
-    while (high - low > 1) {
-      const middle = (low + high) >> 1;
-      if (visible[middle][0] <= time) low = middle; else high = middle;
-    }
-    const point = Math.abs(visible[low][0] - time) <= Math.abs(visible[high][0] - time) ? visible[low] : visible[high];
-
-    const px = x(point[0]);
-    cross.setAttribute('x1', px);
-    cross.setAttribute('x2', px);
-    dot.setAttribute('cx', px);
-    dot.setAttribute('cy', y(point[1]));
+    const share = (event.clientX - box.left - pad.left) / (width - pad.left - pad.right);
+    const time = Math.min(to, Math.max(from, from + share * (to - from)));
+    const level = read(time), place = x(time);
+    line.setAttribute('x1', place);
+    line.setAttribute('x2', place);
+    dot.setAttribute('cx', place);
+    dot.setAttribute('cy', y(level));
     cross.setAttribute('visibility', 'visible');
-    dot.setAttribute('visibility', 'visible');
-
-    tip.replaceChildren(el('b', null, percentText(point[1])), momentFormat.format(point[0]));
+    tip.replaceChildren(el('b', null, percentText(level)),
+      ` ${weekdayFormat.format(time)} ${days > 7 ? dayFormat.format(time) + ' ' : ''}${clockFormat.format(time)}`);
     tip.hidden = false;
-    const scale = box.width / width;
-    const wanted = px * scale - tip.offsetWidth / 2;
-    tip.style.left = Math.min(Math.max(wanted, 0), box.width - tip.offsetWidth) + 'px';
-  }
-
-  function hide() {
+    tip.style.left = Math.min(Math.max(place - tip.offsetWidth / 2, 0), width - tip.offsetWidth) + 'px';
+  };
+  const hide = () => {
     cross.setAttribute('visibility', 'hidden');
-    dot.setAttribute('visibility', 'hidden');
     tip.hidden = true;
-  }
-
+  };
   root.addEventListener('pointermove', show);
   root.addEventListener('pointerdown', show);
   root.addEventListener('pointerleave', hide);
-
-  host.append(root, tip);
 }
 
-// ---- Usage ----------------------------------------------------------------
+// ---- What the page shows ----------------------------------------------------
 
-function renderUsage() {
-  const snapshot = state && state.snapshot;
-  const combined = $('combined');
-  const providers = $('providers');
-  combined.replaceChildren();
-  providers.replaceChildren();
+/** What is open and picked; kept over every refresh. */
+const view = { open: null, range: null, picked: new Map(), revealed: new Set() };
 
-  if (!snapshot) {
-    $('lowest-list').replaceChildren(el('li', 'hint', 'Nothing reported yet.'));
-    combined.append(el('p', 'hint', 'No reading yet. Add a sign-in or a key below; the first poll follows within seconds.'));
-    return;
-  }
+/** The chart ranges, and the one a limit starts with: about as long as its cycle. */
+const RANGES = [[1, 'Day'], [7, 'Week'], [35, '5 weeks']];
+const rangeFor = period => (period == null || period > 7 * DAY ? 35 : period < DAY ? 1 : 7);
 
-  // Combined
-  const head = el('div', 'combined-head');
-  const words = el('div');
-  words.append(el('h2', null, 'All usage'));
-  const count = snapshot.combinedProviders || 0;
-  words.append(el('p', 'hint', count ? `across ${count} subscription${count === 1 ? '' : 's'}` : 'No subscriptions yet'));
-  head.append(words);
+/** One limit with its forecast: empty, short (dry before it resets) or ok. */
+function limitOf(usage, window, hidden, now) {
+  const key = seriesKey(usage, window.label);
+  const limit = {
+    key, label: window.label, usage, detail: window.detail, left: window.remainingPercent,
+    hidden: hidden.has(key), counts: window.countsTowardCombined !== false,
+    name: `${accountName(usage)} ${window.label}`,
+    reset: window.resetAt ? Date.parse(window.resetAt) : null,
+    period: periodOf(window),
+    state: 'none',
+  };
+  if (limit.left == null) return limit;
 
-  const level = snapshot.combinedPercent;
-  if (level != null) head.append(rangeSwitch());
-  head.append(el('span', 'figure sev-' + (level == null ? 'normal' : severity(level)), level == null ? '—' : percentText(level)));
-  combined.append(head);
-
-  // Charts are drawn after every card is in the page: each sizes itself to the
-  // box it ends up with, and a row's height is only settled once its last card
-  // has been added.
-  const drawings = [];
-
-  if (level != null) {
-    const chart = el('div', 'chart hero-chart');
-    combined.append(chart);
-    const forecast = combinedForecast(snapshot);
-    if (forecast) words.append(combinedBurnLine(forecast));
-    drawings.push(() => drawChart(chart, state.combined, combinedDays, 'All usage', null, forecast));
-  }
-
-  renderLowest(snapshot);
-
-  $('burn-range').replaceChildren(burnSwitch());
-
-  // Subscriptions, one card per account, in the server's order; a provider
-  // with several accounts gets a card for them together before the first.
-  const pooled = new Set();
-  for (const usage of snapshot.usages) {
-    if (usage.state === 'NOT_CONFIGURED') continue;
-    if (!pooled.has(usage.id)) {
-      pooled.add(usage.id);
-      const pool = poolCard(snapshot, usage.id);
-      if (pool) providers.append(pool);
-    }
-    const name = accountName(usage);
-
-    // In the page before its charts are drawn: a chart sizes itself to its host.
-    const card = el('article', 'card');
-    providers.append(card);
-    const title = el('div', 'provider-head');
-    const mark = providerMark(usage.id);
-    if (mark) title.append(mark);
-    title.append(el('h2', null, name));
-    if (usage.plan) title.append(el('span', 'plan', usage.plan));
-    if (usage.stale) title.append(el('span', 'hint', `· as of ${ago(usage.fetchedAt)}`));
-    card.append(title);
-
-    // A passing failure (a rate limit, Meta going quiet while idle) is a note;
-    // one that needs the user is a warning.
-    if ((usage.state === 'ERROR' || usage.stale) && usage.message) {
-      card.append(el('p', usage.transient ? 'hint' : 'problem', usage.message));
-    }
-
-    const hidden = hiddenLimits();
-    const account = usage.account || usage.id;
-    const hiddenCount = usage.windows.filter(window => hidden.has(seriesKey(usage, window.label))).length;
-    // The limits shown in the apps' overviews first, the hidden ones after them.
-    const ordered = [
-      ...usage.windows.filter(window => !hidden.has(seriesKey(usage, window.label))),
-      ...usage.windows.filter(window => hidden.has(seriesKey(usage, window.label))),
-    ];
-    for (const window of ordered) {
-      const key = seriesKey(usage, window.label);
-      const isHidden = hidden.has(key);
-      if (isHidden && !showingHidden.has(account)) continue;
-      const block = el('div', isHidden ? 'window hidden-limit' : 'window');
-      card.append(block);
-      const row = el('div', 'window-head');
-      row.append(el('span', 'label', window.label));
-      if (isHidden) row.append(el('span', 'hint', 'Hidden'));
-      hideMenu(block, key, `${name} ${window.label}`, isHidden);
-
-      const reset = window.resetAt ? Date.parse(window.resetAt) - Date.now() : null;
-      row.append(el('span', 'hint reset', reset == null ? '' : reset <= 0 ? 'resets now' : `resets in ${span(reset)}`));
-
-      const percent = window.remainingPercent;
-      if (percent == null) {
-        row.append(el('span', 'hint', window.detail || '—'));
-        block.append(row);
-        continue;
-      }
-
-      {
-        const tone = severity(percent);
-        const pace = paceOf(window);
-        if (pace) {
-          const badge = el('span', 'pace pace-' + pace, PACE[pace].text);
-          badge.title = PACE[pace].title;
-          row.append(badge);
-        }
-        row.append(el('span', 'value sev-' + tone, percentText(percent)));
-        block.append(row);
-
-        const meter = meterWithPace(percent, tone, window);
-        meter.setAttribute('role', 'meter');
-        meter.setAttribute('aria-valuemin', '0');
-        meter.setAttribute('aria-valuemax', '100');
-        meter.setAttribute('aria-valuenow', String(Math.round(percent)));
-        meter.setAttribute('aria-label', `${name} ${window.label} remaining` + (pace ? `, ${PACE[pace].text}` : ''));
-        block.append(meter);
-
-        if (window.detail) block.append(el('p', 'hint', window.detail));
-
-        const forecast = forecastOf(window, burnPoints(key));
-        if (forecast) block.append(burnLine(forecast, forecast.reset ? 'lasts past the reset' : 'no reset reported'));
-
-        // Marked so the stylesheet can let this window's chart take up the
-        // height a shorter card is stretched to.
-        const chart = el('div', 'chart');
-        block.classList.add('charted');
-        block.append(chart);
-        drawings.push(() => drawChart(chart, state.series[key], chartDays(window.label), `${name} ${window.label}`, window, forecast));
-      }
-    }
-
-    if (hiddenCount) {
-      const open = showingHidden.has(account);
-      const toggle = el('button', 'quiet hidden-toggle',
-        open ? 'Fold the hidden limits away'
-          : hiddenCount === usage.windows.length ? 'All limits hidden · show them' : `${hiddenCount} hidden · show`);
-      toggle.type = 'button';
-      toggle.addEventListener('click', () => {
-        if (open) showingHidden.delete(account); else showingHidden.add(account);
-        renderUsage();
-      });
-      card.append(toggle);
-    }
-  }
-
-  for (const draw of drawings) draw();
-
-  $('status').textContent = `Updated ${ago(snapshot.fetchedAt)}`;
+  limit.points = burnPoints(key);
+  limit.track = trackOf(window, limit.points, now);
+  limit.known = measured(limit.track);
+  limit.empty = limit.known ? emptyAt(limit.track, now + HORIZON) : null;
+  limit.even = evenPercent(window, now);
+  limit.state = Math.round(limit.left) <= 0 ? 'empty' : limit.empty != null ? 'short' : 'ok';
+  return limit;
 }
 
-/**
- * Every account of one provider added up, window by window: "143% of 200%",
- * one bar with a segment per account, soonest reset first. Null for a
- * provider with a single account reporting.
- */
-function poolCard(snapshot, id) {
-  const accounts = snapshot.usages.filter(usage => usage.id === id
-    && usage.state !== 'NOT_CONFIGURED' && (usage.state === 'OK' || usage.stale));
-  if (accounts.length < 2) return null;
+const RANK = { empty: 0, short: 1, ok: 2 };
+const FAR = Number.MAX_SAFE_INTEGER;
 
-  const labels = [];
-  for (const usage of accounts) {
-    for (const window of usage.windows) if (!labels.includes(window.label)) labels.push(window.label);
-  }
-
-  const card = el('article', 'card pool');
-  const title = el('div', 'provider-head');
-  const provider = PROVIDERS.find(p => p.key === id);
-  const mark = providerMark(id);
-  if (mark) title.append(mark);
-  title.append(el('h2', null, provider ? provider.name : id), el('span', 'plan', `${accounts.length} accounts together`));
-  card.append(title);
-
-  let shown = 0;
-  for (const label of labels) {
-    const members = accounts
-      .map(usage => ({ usage, window: usage.windows.find(w => w.label === label) }))
-      .filter(member => member.window && member.window.remainingPercent != null)
-      .map(member => ({ ...member, reset: member.window.resetAt ? Date.parse(member.window.resetAt) : Infinity }))
-      .sort((a, b) => a.reset - b.reset);
-    if (members.length < 2) continue;
-    shown++;
-
-    const total = members.reduce((sum, member) => sum + member.window.remainingPercent, 0);
-    const most = members.length * 100;
-    const tone = severity(total / members.length);
-
-    const block = el('div', 'window');
-    const row = el('div', 'window-head');
-    row.append(el('span', 'label', label));
-    const soonest = members[0].reset - Date.now();
-    row.append(el('span', 'hint reset', soonest > 0 && soonest < Infinity ? `next reset in ${span(soonest)}` : ''));
-    const value = el('span', 'value sev-' + tone, percentText(total));
-    value.append(el('span', 'of', ` of ${most}%`));
-    row.append(value);
-    block.append(row);
-
-    const meter = el('div', 'meter segmented');
-    meter.setAttribute('role', 'img');
-    meter.setAttribute('aria-label', members.map(member =>
-      `${accountName(member.usage)} ${percentText(member.window.remainingPercent)}`).join(', '));
-    for (const member of members) {
-      const part = el('div', 'fill-' + tone);
-      part.style.width = member.window.remainingPercent / members.length + '%';
-      const left = member.reset - Date.now();
-      part.title = `${accountName(member.usage)}: ${percentText(member.window.remainingPercent)}`
-        + (left > 0 && left < Infinity ? `, resets in ${span(left)}` : '');
-      meter.append(part);
-    }
-    block.append(meter);
-
-    // Burn rates add up; when it runs dry is left to the accounts, whose resets differ.
-    const tracks = members.map(member => trackOf(member.window, burnPoints(seriesKey(member.usage, label))));
-    const sum = key => (tracks.some(t => t[key] != null) ? tracks.reduce((total, t) => total + (t[key] || 0), 0) : null);
-    const together = { recent: sum('recent'), usual: sum('usual'), emptyAt: null };
-    if (measured(together)) {
-      const line = burnLine(together, '', true);
-      line.textContent = line.textContent.replace(/ · $/, '');
-      block.append(line);
-    }
-    card.append(block);
-  }
-  return shown ? card : null;
+/** Empty first, the longest wait on top; then what runs out soonest; then the lowest. */
+function worstFirst(a, b) {
+  if (a.state !== b.state) return RANK[a.state] - RANK[b.state];
+  if (a.state === 'empty') return (b.reset ?? FAR) - (a.reset ?? FAR);
+  return a.state === 'short' ? a.empty - b.empty : a.left - b.left;
 }
 
-function rangeSwitch() {
-  const group = el('div', 'range');
+/** Every subscription with its limits, the one that needs attention first. */
+function subscriptions(snapshot, now) {
+  const hidden = new Set(state.hiddenLimits || []);
+  const subs = snapshot.usages.filter(usage => usage.state !== 'NOT_CONFIGURED').map(usage => {
+    // Stale with nothing left over from before is as good as failed.
+    const current = usage.state === 'OK' || (usage.stale && usage.windows.length > 0);
+    const limits = current ? usage.windows.map(window => limitOf(usage, window, hidden, now)) : [];
+    const shown = limits.filter(limit => limit.left != null && !limit.hidden);
+    // A limit for one model alone does not stop the subscription.
+    const main = shown.some(limit => limit.counts) ? shown.filter(limit => limit.counts) : shown;
+    return {
+      key: usage.account || usage.id, usage, limits, shown, current,
+      name: accountName(usage),
+      lead: [...main].sort(worstFirst)[0] || null,
+      usable: main.length > 0 && main.every(limit => limit.state !== 'empty'),
+    };
+  });
+  return subs.sort((a, b) => !a.lead - !b.lead || (a.lead ? worstFirst(a.lead, b.lead) : 0));
+}
+
+// ---- Words --------------------------------------------------------------------
+
+/** "17:49" today, "Fri 07:16" this week, "9 Dec" after that. */
+function when(time, now = Date.now()) {
+  if (new Date(time).toDateString() === new Date(now).toDateString()) return clockFormat.format(time);
+  return time > now && time - now < 6 * DAY
+    ? `${weekdayFormat.format(time)} ${clockFormat.format(time)}`
+    : dayFormat.format(time);
+}
+
+function outcome(limit) {
+  if (limit.state === 'empty') return limit.reset > Date.now() ? `Back ${when(limit.reset)}` : 'Empty';
+  if (limit.state === 'short') return `Runs out ${when(limit.empty)}`;
+  return limit.known && limit.reset > Date.now() ? 'Lasts' : '';
+}
+
+const resetText = limit => (limit.reset == null ? '' : limit.reset > Date.now() ? `Resets ${when(limit.reset)}` : 'Resets now');
+const rateText = rate => (rate <= IDLE ? '0' : rate < 10 ? rate.toFixed(1) : Math.round(rate)) + '%/h';
+const TONE = { empty: 'bad', short: 'warn', ok: '', none: '' };
+
+/** "Runs out Fri 07:16 in 15h 42m" */
+function sayLine(limit) {
+  const line = el('p', 'say ' + TONE[limit.state], outcome(limit));
+  const until = limit.state === 'empty' ? limit.reset : limit.empty;
+  if (limit.state !== 'ok' && until > Date.now()) line.append(' ', el('span', null, 'in ' + span(until - Date.now())));
+  return line;
+}
+
+// ---- Pieces -------------------------------------------------------------------
+
+/** A button that finds its way back to the focus after the page is drawn again. */
+function button(className, key, onClick, ...content) {
+  const node = el('button', className);
+  node.type = 'button';
+  node.dataset.key = key;
+  node.append(...content);
+  node.addEventListener('click', onClick);
+  return node;
+}
+
+function chevron() {
+  const root = svg('svg', { class: 'chevron', viewBox: '0 0 16 16', 'aria-hidden': 'true' });
+  root.append(svg('path', { d: 'M4.5 6.2 8 9.8l3.5-3.6' }));
+  return root;
+}
+
+function segments(name, options, value, onPick) {
+  const group = el('div', 'segments');
   group.setAttribute('role', 'group');
-  group.setAttribute('aria-label', 'Chart range');
-  for (const range of RANGES) {
-    const button = el('button', null, range.label);
-    button.type = 'button';
-    button.setAttribute('aria-pressed', String(range.days === combinedDays));
-    button.addEventListener('click', () => {
-      combinedDays = range.days;
-      renderUsage();
-    });
-    group.append(button);
+  group.setAttribute('aria-label', name);
+  for (const [option, text] of options) {
+    const item = button(null, `${name}|${option}`, () => onPick(option), text);
+    item.setAttribute('aria-pressed', String(option === value));
+    group.append(item);
   }
   return group;
 }
 
-/** Every window with a level, lowest first: what is about to stop you working. */
-function renderLowest(snapshot) {
-  const list = $('lowest-list');
-  list.replaceChildren();
+const rangeSwitch = days => segments('Chart range', RANGES, days, picked => { view.range = picked; renderUsage(); });
 
-  const hidden = hiddenLimits();
-  const windows = snapshot.usages
-    .filter(usage => usage.state === 'OK' || usage.stale)
-    .flatMap(usage => usage.windows
-      .filter(window => window.remainingPercent != null && !hidden.has(seriesKey(usage, window.label)))
-      .map(window => ({ provider: accountName(usage), window })))
-    .sort((a, b) => a.window.remainingPercent - b.window.remainingPercent)
-    .slice(0, 7);
+function fact(name, value, more) {
+  const box = el('div');
+  const text = el('dd', null, value);
+  if (more) text.append(' ', el('span', null, more));
+  box.append(el('dt', null, name), text);
+  return box;
+}
 
-  if (!windows.length) {
-    list.append(el('li', 'hint', 'Nothing reported yet.'));
-    return;
+function rateFacts(rates) {
+  const list = [];
+  if (rates.recent != null) list.push(fact(`Last ${burnHours}h`, rateText(rates.recent)));
+  if (rates.usual != null) list.push(fact('Usual', rateText(rates.usual)));
+  return list;
+}
+
+function facts(...items) {
+  const list = el('dl', 'facts');
+  list.append(...items.filter(Boolean));
+  return list;
+}
+
+function toggle(key) {
+  view.open = view.open === key ? null : key;
+  view.range = null;
+  renderUsage();
+}
+
+/** Charts size themselves to the box they end up in, so they are drawn once the page is in place. */
+let charts = [];
+function chart(className, options) {
+  const host = el('div', 'chart ' + className);
+  charts.push(() => drawChart(host, options));
+  return host;
+}
+
+const limitChart = (limit, days) => ({
+  name: limit.name, points: limit.points, days, left: limit.left, state: limit.state,
+  reset: limit.reset, period: limit.period, empty: limit.empty, even: limit.even != null,
+  forecast: limit.known ? (from, to) => sampled([limit.track], from, to, t => levelAt(limit.track, t)) : null,
+});
+
+const averageChart = (average, days) => ({
+  name: 'Average', points: state.combined, days, left: average.level, state: 'ok',
+  forecast: average.forecast ? average.forecast.steps : null,
+});
+
+// ---- One subscription in full ---------------------------------------------------
+
+function limitTab(limit, picked, sub) {
+  const name = el('span', null, limit.label);
+  if (limit.left == null) {
+    const still = el('div', 'tab still');
+    still.append(name, el('b', null, limit.detail || '—'));
+    return still;
+  }
+  const bar = el('i', 'bar');
+  const fill = el('i');
+  fill.style.width = Math.min(Math.max(limit.left, 0), 100) + '%';
+  bar.append(fill);
+  const tab = button(`tab ${limit.state}${limit.hidden ? ' faded' : ''}`, 'limit|' + limit.key, () => {
+    view.picked.set(sub.key, limit.key);
+    view.range = null;
+    renderUsage();
+  }, name, el('b', null, percentText(limit.left)), bar);
+  tab.setAttribute('aria-pressed', String(limit === picked));
+  return tab;
+}
+
+/** Its limits to pick from, then the picked one's outcome, chart and numbers. */
+function detail(sub, subs, headline) {
+  const nodes = [];
+  if (sub.usage.message && (sub.usage.stale || !sub.current)) nodes.push(problemLine(sub));
+
+  const revealed = view.revealed.has(sub.key);
+  const listed = sub.limits.filter(limit => !limit.hidden || revealed);
+  const hiddenCount = sub.limits.filter(limit => limit.hidden).length;
+  const choices = listed.filter(limit => limit.left != null);
+  const picked = choices.find(limit => limit.key === view.picked.get(sub.key))
+    || choices.find(limit => limit === sub.lead) || choices[0];
+
+  if (listed.length) {
+    const tabs = el('div', 'tabs');
+    tabs.setAttribute('role', 'group');
+    tabs.setAttribute('aria-label', 'Limits');
+    tabs.append(...listed.map(limit => limitTab(limit, picked, sub)));
+    nodes.push(tabs);
   }
 
-  for (const { provider, window } of windows) {
-    const percent = window.remainingPercent;
-    const tone = severity(percent);
-    const item = el('li');
-    const head = el('div', 'row-head');
+  const links = el('div', 'links');
+  if (picked) {
+    const days = view.range || rangeFor(picked.period);
+    const head = el('div', 'chart-head');
+    head.append(headline ? headline(picked) : sayLine(picked), rangeSwitch(days));
+    nodes.push(head, chart('big', limitChart(picked, days)));
+    if (picked.detail) nodes.push(el('p', 'note', picked.detail));
 
-    const name = el('span', 'name', provider + ' ');
-    name.append(el('span', null, window.label));
-    head.append(name);
-
-    const reset = window.resetAt ? Date.parse(window.resetAt) - Date.now() : null;
-    head.append(el('span', 'hint reset', reset == null ? '' : reset <= 0 ? 'now' : 'in ' + span(reset)));
-    head.append(el('span', 'value sev-' + tone, percentText(percent)));
-
-    const meter = meterWithPace(percent, tone, window);
-    meter.setAttribute('aria-hidden', 'true');
-
-    item.append(head, meter);
-    list.append(item);
+    const ahead = picked.reset > Date.now();
+    nodes.push(facts(
+      picked.state !== 'empty' && picked.reset != null
+        && fact('Resets', ahead ? when(picked.reset) : 'now', ahead ? 'in ' + span(picked.reset - Date.now()) : null),
+      ...rateFacts(picked.track),
+      picked.even != null && fact('Even pace', percentText(picked.even), 'left'),
+      !headline && sub.usage.plan && fact('Plan', sub.usage.plan)));
+    const together = pooled(sub, subs, picked.label);
+    if (together) nodes.push(together);
+    links.append(button('link', 'hide', () => setHidden(picked, !picked.hidden), `${picked.hidden ? 'Show' : 'Hide'} ${picked.label}`));
   }
+  if (hiddenCount) {
+    const more = button('link', 'hidden', () => {
+      if (revealed) view.revealed.delete(sub.key); else view.revealed.add(sub.key);
+      renderUsage();
+    }, `${hiddenCount} hidden`);
+    more.setAttribute('aria-pressed', String(revealed));
+    links.append(more);
+  }
+  nodes.push(links);
+  return nodes;
+}
+
+/** Leaves a limit out of the overviews, here and in the apps, or puts it back. */
+async function setHidden(limit, hide) {
+  try {
+    state.hiddenLimits = await api(hide ? 'PUT' : 'DELETE', '/hidden?limit=' + encodeURIComponent(limit.key));
+    renderUsage();
+  } catch (problem) {
+    if (problem instanceof Unauthorized) showGate(problem.message);
+    else $('status').textContent = problem.message;
+  }
+}
+
+/** The same limit over every account of the provider, added up: "118% of 200%". */
+function pooled(sub, subs, label) {
+  const members = subs.filter(other => other.usage.id === sub.usage.id)
+    .map(other => other.limits.find(limit => limit.label === label && limit.left != null))
+    .filter(Boolean);
+  if (members.length < 2) return null;
+
+  const sum = key => (members.some(limit => limit.track[key] != null)
+    ? members.reduce((total, limit) => total + (limit.track[key] || 0), 0) : null);
+  const resets = members.map(limit => limit.reset).filter(reset => reset > Date.now());
+  const list = facts(
+    fact(`${members.length} accounts`, percentText(members.reduce((total, limit) => total + limit.left, 0)), `of ${members.length * 100}%`),
+    resets.length > 0 && fact('Next reset', when(Math.min(...resets))),
+    ...rateFacts({ recent: sum('recent'), usual: sum('usual') }));
+  list.classList.add('together');
+  return list;
+}
+
+/** What went wrong and, when it takes the user, the button that starts the fix. */
+function problemLine(sub) {
+  const line = el('div', 'trouble');
+  line.append(el('span', sub.usage.transient ? 'quiet' : 'bad', sub.usage.message || 'Not updated'));
+  if (!sub.usage.transient) {
+    const key = kindOf(sub.usage.id) === 'key';
+    line.append(button('btn', 'fix|' + sub.key, () => fixAccount(sub.key), key ? 'Replace key' : 'Sign in again'));
+  }
+  return line;
+}
+
+const ageTag = usage => (usage.stale ? el('span', 'age', `${span(Date.now() - Date.parse(usage.fetchedAt)).split(' ')[0]} old`) : '');
+
+// ---- The page -------------------------------------------------------------------
+
+function subscriptionRow(sub, subs) {
+  const row = el('li', 'sub');
+  const name = el('span', 'name');
+  name.append(providerMark(sub.usage.id, 18) || '', el('b', null, sub.name));
+
+  if (!sub.current) {
+    row.classList.add('failed');
+    const line = el('div', 'sub-line');
+    line.append(name, problemLine(sub));
+    row.append(line);
+    return row;
+  }
+
+  const open = view.open === sub.key;
+  const lead = sub.lead;
+  const tone = lead ? TONE[lead.state] : '';
+  if (lead) name.append(el('span', 'quiet', lead.label));
+  name.append(ageTag(sub.usage));
+
+  const end = el('span', 'outcome ' + (tone || 'quiet'));
+  if (lead) {
+    // Narrow, there is no column for the reset: it takes the place of "Lasts".
+    if (lead.state === 'ok') end.append(el('span', 'wide', outcome(lead)), el('span', 'narrow', resetText(lead)));
+    else end.append(outcome(lead));
+    const also = sub.shown.filter(limit => limit !== lead && limit.state !== 'ok').sort(worstFirst)[0];
+    if (also) {
+      const text = outcome(also);
+      end.append(el('small', TONE[also.state], `${also.label} ${text[0].toLowerCase()}${text.slice(1)}`));
+    }
+  } else {
+    const plain = sub.limits.find(limit => limit.left == null && limit.detail);
+    end.append(sub.limits.some(limit => limit.hidden) ? 'Hidden' : plain ? plain.detail : 'Not reported');
+  }
+
+  const line = button('sub-line', 'open|' + sub.key, () => toggle(sub.key),
+    name,
+    lead ? chart('spark', { ...limitChart(lead, rangeFor(lead.period)), spark: true }) : el('span', 'spark'),
+    el('span', 'left ' + tone, lead ? percentText(lead.left) : ''),
+    end,
+    el('span', 'reset quiet', lead && lead.state !== 'empty' ? resetText(lead) : ''),
+    chevron());
+  line.setAttribute('aria-expanded', String(open));
+  row.append(line);
+  if (open) {
+    row.classList.add('open');
+    const body = el('div', 'sub-body');
+    body.append(...detail(sub, subs));
+    row.append(body);
+  }
+  return row;
+}
+
+function bigNumber(level) {
+  const line = el('p', 'huge', percentText(level));
+  line.append(el('span', null, 'left'));
+  return line;
+}
+
+/** The combined figure: every subscription's weekly or monthly limits, averaged. */
+function averageBlock(average) {
+  const open = view.open === 'average';
+  const block = el('section', 'hero');
+  block.setAttribute('aria-label', 'Average');
+  const words = el('div', 'hero-words');
+  const name = el('div', 'name');
+  name.append(el('b', null, 'Average'), el('span', 'quiet', 'Weekly and monthly'));
+  words.append(name, bigNumber(average.level));
+  const more = button('hero-more', 'open|average', () => toggle('average'), chevron());
+  more.setAttribute('aria-expanded', String(open));
+  more.setAttribute('aria-label', 'Average');
+  block.append(words);
+
+  if (!open) {
+    block.append(chart('hero-chart', averageChart(average, 7)), more);
+    return block;
+  }
+
+  const days = view.range || 7;
+  const body = el('div', 'hero-body');
+  const head = el('div', 'chart-head');
+  head.append(rangeSwitch(days));
+  const forecast = average.forecast;
+  body.append(head, chart('big', averageChart(average, days)), facts(
+    forecast && forecast.next && fact('Next reset', when(forecast.next.reset), forecast.next.name),
+    forecast && forecast.emptyAt != null && !(forecast.next && forecast.emptyAt >= forecast.next.reset)
+      && fact('Runs out', when(forecast.emptyAt), 'in ' + span(forecast.emptyAt - Date.now())),
+    ...(forecast ? rateFacts(forecast) : []),
+    fact('Average of', average.count, average.count === 1 ? 'subscription' : 'subscriptions')));
+  block.append(more, body);
+  return block;
+}
+
+/** The only subscription there is: no average and no list, just all of it. */
+function onlyBlock(sub, subs) {
+  const block = el('section', 'hero only');
+  block.setAttribute('aria-label', sub.name);
+  const name = el('div', 'name');
+  name.append(providerMark(sub.usage.id, 18) || '', el('b', null, sub.name));
+  if (sub.usage.plan) name.append(el('span', 'quiet', sub.usage.plan));
+  name.append(ageTag(sub.usage));
+  block.append(name, ...detail(sub, subs, limit => {
+    const words = el('div');
+    words.append(bigNumber(limit.left), sayLine(limit));
+    return words;
+  }));
+  return block;
+}
+
+function emptyPage() {
+  const page = el('div', 'nothing');
+  // Added but not read yet: the first reading follows within seconds.
+  const waiting = [...tiles.values()].some(nodes => nodes.account.configured);
+  page.append(el('p', null, waiting ? 'No readings yet' : 'No subscriptions'));
+  if (!waiting) page.append(button('btn solid', 'add', () => openAccounts(), 'Add'));
+  return page;
+}
+
+function renderUsage() {
+  if (!state) return;
+  const now = Date.now();
+  const snapshot = state.snapshot;
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
+  const host = $('usage');
+  const subs = snapshot ? subscriptions(snapshot, now) : [];
+  charts = [];
+
+  if (!subs.length) {
+    host.replaceChildren(emptyPage());
+  } else if (subs.length === 1 && subs[0].current) {
+    host.replaceChildren(onlyBlock(subs[0], subs));
+  } else {
+    const nodes = [];
+    const known = subs.filter(sub => sub.lead);
+    if (known.length) {
+      const count = el('h2', 'count');
+      // With one of them unread, "of" would claim to know about it.
+      count.append(el('b', null, String(known.filter(sub => sub.usable).length)),
+        `${known.length === subs.length ? ` of ${subs.length}` : ''} usable now`);
+      nodes.push(count);
+    }
+    if (snapshot.combinedPercent != null) {
+      nodes.push(averageBlock({
+        level: snapshot.combinedPercent, count: snapshot.combinedProviders || 0, forecast: combinedForecast(snapshot, now),
+      }));
+    }
+    const list = el('ul', 'subs');
+    list.append(...subs.map(sub => subscriptionRow(sub, subs)));
+    nodes.push(list);
+    host.replaceChildren(...nodes);
+  }
+
+  drawCharts();
+  if (focused) {
+    const again = [...host.querySelectorAll('[data-key]')].find(node => node.dataset.key === focused);
+    if (again) again.focus({ preventScroll: true });
+  }
+  $('status').textContent = snapshot ? `Updated ${ago(snapshot.fetchedAt)}` : '';
+}
+
+function drawCharts() {
+  for (const draw of charts) draw();
+}
+
+function burnSwitch() {
+  $('burn-range').replaceChildren(segments('Rate over', BURNS.map(hours => [hours, hours + 'h']), burnHours, hours => {
+    burnHours = hours;
+    try { localStorage.setItem(BURN_KEY, String(hours)); } catch { /* For this page only, then. */ }
+    burnSwitch();
+    [...$('burn-range').querySelectorAll('button')][BURNS.indexOf(hours)].focus();
+    renderUsage();
+  }));
 }
 
 async function load() {
@@ -1079,23 +1035,25 @@ function kindOf(providerKey) {
 }
 
 function accountTile(account) {
-  const card = el('div', 'card');
-  const head = el('div', 'signin-head');
+  const card = el('div', 'account');
+  const head = el('div', 'account-head');
   const title = el('h3');
-  const status = el('span', 'hint');
+  const status = el('span', 'quiet');
 
-  const act = el('button');
+  const act = el('button', 'btn');
   act.type = 'button';
-  const out = el('button', 'quiet', 'Sign out');
+  const out = el('button', 'link', 'Sign out');
   out.type = 'button';
-  head.append(title, status, act, out);
+  const mark = providerMark(account.provider, 18);
+  if (mark) head.append(mark);
+  head.append(title, status, act);
 
   const manage = el('div', 'manage');
   const rename = el('button', 'link', 'Rename');
   rename.type = 'button';
-  const remove = el('button', 'link', 'Remove account');
+  const remove = el('button', 'link', 'Remove');
   remove.type = 'button';
-  manage.append(rename, remove);
+  manage.append(rename, out, remove);
 
   const step = el('div', 'step');
   step.hidden = true;
@@ -1109,7 +1067,7 @@ function accountTile(account) {
     kindOf(nodes.account.provider) === 'key' ? askKey(nodes) : startSignin(nodes));
 
   out.addEventListener('click', async () => {
-    if (!confirm(`Sign the server out of ${nodes.account.displayName}?`)) return;
+    if (!confirm(`Sign out of ${nodes.account.displayName}?`)) return;
     await attempt(nodes, () => api('DELETE', '/credentials/' + nodes.account.key));
     closeStep(nodes);
     await afterChange();
@@ -1118,7 +1076,7 @@ function accountTile(account) {
   rename.addEventListener('click', () => askName(nodes));
 
   remove.addEventListener('click', async () => {
-    if (!confirm(`Remove ${nodes.account.displayName} from the server? Its sign-in is forgotten; its history stays on disk.`)) return;
+    if (!confirm(`Remove ${nodes.account.displayName}?`)) return;
     const done = await attempt(nodes, () => api('DELETE', '/accounts/' + nodes.account.key).then(() => true));
     if (done) {
       closeStep(nodes);
@@ -1135,7 +1093,7 @@ function updateTile(nodes, account) {
   nodes.title.textContent = account.displayName;
   nodes.status.textContent = !account.configured ? 'Not set up'
     : kind === 'key' ? 'Key stored'
-    : account.renews ? 'Signed in · renews itself'
+    : account.renews ? 'Signed in'
     : 'Token stored';
   nodes.out.hidden = !account.configured;
   nodes.act.textContent = kind === 'key'
@@ -1146,9 +1104,7 @@ function updateTile(nodes, account) {
 
 /** The last tile: an account of any provider, the first or another, e.g. a second Claude subscription. */
 function buildAddTile() {
-  const card = el('div', 'card add-account');
-  card.append(el('h3', null, 'Add an account'));
-  card.append(el('p', 'hint', 'Pick the provider. A name tells two accounts with one provider apart, e.g. a work Claude.'));
+  const card = el('div', 'account');
 
   const form = el('form', 'add-form');
   const select = el('select');
@@ -1160,11 +1116,11 @@ function buildAddTile() {
   }
   const name = el('input');
   name.type = 'text';
-  name.placeholder = 'Name (optional), e.g. Work';
+  name.placeholder = 'Name, optional';
   name.setAttribute('aria-label', 'Account name');
   name.maxLength = 40;
   name.autocomplete = 'off';
-  const add = el('button', null, 'Add');
+  const add = el('button', 'btn', 'Add');
   add.type = 'submit';
   form.append(select, name, add);
 
@@ -1228,6 +1184,7 @@ async function loadCredentials() {
 
   addTile = addTile || buildAddTile();
   host.append(addTile);
+  if (state && !state.snapshot) renderUsage();
 }
 
 async function attempt(nodes, action) {
@@ -1264,14 +1221,14 @@ function pasteRow(placeholder, buttonText, secret, onSubmit, value) {
   input.spellcheck = false;
   input.required = !value && value !== '';
   if (value) input.value = value;
-  const button = el('button', null, buttonText);
-  button.type = 'submit';
-  form.append(input, button);
+  const submit = el('button', 'btn', buttonText);
+  submit.type = 'submit';
+  form.append(input, submit);
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    button.disabled = true;
+    submit.disabled = true;
     await onSubmit(input.value.trim());
-    button.disabled = false;
+    submit.disabled = false;
   });
   return form;
 }
@@ -1279,7 +1236,7 @@ function pasteRow(placeholder, buttonText, secret, onSubmit, value) {
 function askName(nodes) {
   closeStep(nodes);
   nodes.step.hidden = false;
-  nodes.step.append(pasteRow('Name, e.g. Work (empty for none)', 'Save', false, async value => {
+  nodes.step.append(pasteRow('Name, optional', 'Save', false, async value => {
     const done = await attempt(nodes, () => api('PATCH', '/accounts/' + nodes.account.key, { name: value || null }).then(() => true));
     if (done) {
       closeStep(nodes);
@@ -1315,7 +1272,7 @@ async function startSignin(nodes) {
   const siblings = [...tiles.values()].filter(other => other.account.provider === nodes.account.provider);
   if (siblings.length > 1) {
     // With two accounts of one provider, the browser decides which one approves.
-    nodes.step.append(el('p', 'hint', 'Make sure the browser is signed in to the account you mean before you approve.'));
+    nodes.step.append(el('p', 'quiet', 'Make sure the browser is signed in to the account you mean before you approve.'));
   }
 
   const link = el('a', null, 'Open the sign-in page');
@@ -1329,7 +1286,7 @@ async function startSignin(nodes) {
 
   if (step.kind === 'device') {
     nodes.step.append(el('p', 'user-code', step.userCode || ''));
-    nodes.step.append(el('p', 'hint', 'Waiting for you to approve…'));
+    nodes.step.append(el('p', 'quiet', 'Waiting for you to approve…'));
 
     nodes.poll = setInterval(async () => {
       const answer = await attempt(nodes, () => api('GET', `/signin/${key}/status`));
@@ -1351,12 +1308,63 @@ async function startSignin(nodes) {
   }));
 }
 
+// ---- Menu and accounts ------------------------------------------------------
+
+function setMenu(open) {
+  $('menu').hidden = !open;
+  $('menu-button').setAttribute('aria-expanded', String(open));
+}
+
+$('menu-button').addEventListener('click', () => setMenu($('menu').hidden));
+
+// Swallowed, so the click that closes the menu does not also open what is under it.
+document.addEventListener('click', event => {
+  if ($('menu').hidden || event.target.closest('.menu-wrap')) return;
+  setMenu(false);
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || $('menu').hidden) return;
+  setMenu(false);
+  $('menu-button').focus();
+});
+
+function openAccounts() {
+  setMenu(false);
+  if (!$('accounts').open) $('accounts').showModal();
+}
+
+$('open-accounts').addEventListener('click', openAccounts);
+$('close-accounts').addEventListener('click', () => $('accounts').close());
+
+// The dialog has no padding of its own, so a click on it is one on the backdrop.
+$('accounts').addEventListener('click', event => {
+  if (event.target === $('accounts')) $('accounts').close();
+});
+
+// Opened from the menu, which is gone by then, or from a row that has been drawn again.
+$('accounts').addEventListener('close', () => $('menu-button').focus());
+
+/** From a subscription that failed straight to the step that mends it. */
+async function fixAccount(key) {
+  if (!tiles.has(key)) await loadCredentials();
+  openAccounts();
+  const nodes = tiles.get(key);
+  if (!nodes) return;
+  nodes.card.scrollIntoView({ block: 'nearest' });
+  if (kindOf(nodes.account.provider) === 'key') askKey(nodes); else await startSignin(nodes);
+}
+
 // ---- Gate -----------------------------------------------------------------
 
 function showGate(message) {
   clearInterval(timer);
+  setMenu(false);
+  if ($('accounts').open) $('accounts').close();
   $('app').hidden = true;
-  $('refresh').hidden = true;
+  $('tools').hidden = true;
   $('status').textContent = '';
   $('gate').hidden = false;
   $('gate-error').textContent = message || '';
@@ -1367,7 +1375,8 @@ function showApp() {
   if (!$('gate').hidden || $('app').hidden) {
     $('gate').hidden = true;
     $('app').hidden = false;
-    $('refresh').hidden = false;
+    $('tools').hidden = false;
+    burnSwitch();
     loadCredentials();
     schedule();
   }
@@ -1389,7 +1398,7 @@ $('forget').addEventListener('click', () => {
 $('refresh').addEventListener('click', async () => {
   const button = $('refresh');
   button.disabled = true;
-  $('status').textContent = 'Asking the providers…';
+  $('status').textContent = 'Updating…';
   try {
     await api('POST', '/refresh');
   } catch (problem) {
@@ -1407,7 +1416,7 @@ function redrawIfResized() {
   if (!state || $('app').hidden || width === drawnWidth) return;
   drawnWidth = width;
   clearTimeout(resizing);
-  resizing = setTimeout(renderUsage, 150);
+  resizing = setTimeout(drawCharts, 100);
 }
 if (typeof ResizeObserver === 'function') new ResizeObserver(redrawIfResized).observe($('app'));
 else window.addEventListener('resize', redrawIfResized);

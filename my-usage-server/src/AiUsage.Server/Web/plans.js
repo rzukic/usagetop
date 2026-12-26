@@ -57,7 +57,7 @@ async function api(method, path, body) {
 const money = value => '€' + value.toFixed(2);
 const percentText = value => Math.round(value) + '%';
 
-const MONTH_FORMAT = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
+const MONTH_FORMAT = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' });
 
 /** The month a cycle belongs to: the one its middle fell in. */
 function monthOf(period) {

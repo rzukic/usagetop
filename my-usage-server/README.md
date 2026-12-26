@@ -44,21 +44,24 @@ dotnet run --project src/AiUsage.Server -- status
 ### The page
 
 Open the address the server listens on (`http://127.0.0.1:8377` by default) in
-a browser. It asks once for the token, then shows the same cards and charts as
-the apps, and has every sign-in from the commands above as a button. The page
+a browser. It asks once for the token, then shows how many subscriptions are
+usable now, the average, and every subscription in one list, the one that needs
+attention first: amber runs out before it resets, red is empty. A click on one
+opens its limits with their charts and rates. The menu has the sign-ins (under
+**Accounts**) and the plan history. It is light or dark as the system is. The page
 itself is three static files built into the binary; it loads nothing from
 anywhere else, and everything it shows comes through the API below.
 
 ### Accounts
 
-A new server follows nothing. On the page, **Add an account** under Sign-ins
+A new server follows nothing. On the page, **Add** under Accounts
 picks the provider and, optionally, a name ("Work"), then goes straight on to
 its sign-in or key; nothing is asked of a provider until it has been added. The
 `signin` and `key` commands add the account too. The server can follow several
 subscriptions with the same provider: a personal and a work Claude, two ChatGPT
 accounts. Each account has its own tokens, card, charts and alerts, and counts
-as its own subscription in the combined figure. **Rename** and **Remove
-account** are on its tile; removing one forgets its sign-in or key, while its
+as its own subscription in the combined figure. **Rename** and **Remove**
+are under its name; removing one forgets its sign-in or key, while its
 history stays in the database.
 
 Accounts are keyed `claude`, `claude-2`, `claude-3`, … A provider's first
@@ -357,7 +360,5 @@ dotnet test tests/AiUsage.Server.Tests
   session across from the Windows app, and delivery to a real notify URL.
   Polling, the API, the app client and moving a key are verified against a
   running server.
-- **The page has not been looked at in a browser.** Its script is exercised
-  against a stand-in for one, which catches errors but not layout.
 - **HTTPS.** Keep it on a private network, or put a TLS proxy in front. Tokens,
   and a session being moved across, travel in the clear otherwise.

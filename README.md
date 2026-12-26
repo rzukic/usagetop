@@ -104,7 +104,7 @@ Open `http://<host>:8377`, add your accounts and sign in there, then give each
 app the address and the token in its Settings. The page shows everything the
 apps do:
 
-<p align="center"><img src="docs/screenshots/server-page.png" width="800" alt="The server's web page: the combined level over five weeks with a forecast, the limits closest to empty, and each subscription's windows with charts"></p>
+<p align="center"><img src="docs/screenshots/server-page.png" width="800" alt="The server's web page: five subscriptions usable now, the average over the week with a forecast, and every subscription in a list, what runs out soonest first, with Kimi opened to its limit, chart and rates"></p>
 
 `my-usage-server/README.md` has the settings, the API, a systemd unit for running
 it without Docker, and where to put it (a machine at home beats a rented one).
