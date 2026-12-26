@@ -31,7 +31,7 @@ public sealed record SpendLimit(double Money, double? Tokens, bool Month, IReadO
 
 public sealed record SpendAccount(
     string Key, string Provider, string Name, string? Plan, bool Active,
-    double? Monthly, bool Listed, string Currency, SpendLimit? Full,
+    double? Monthly, bool Listed, SpendLimit? Full,
     DateTimeOffset? First, DateTimeOffset? Last,
     IReadOnlyList<SpendPeriod> Periods,
     IReadOnlyDictionary<string, SpendDay> Days,
@@ -364,8 +364,12 @@ public static partial class Spend
         var plan = usage?.Plan ?? store.Plan(track.Key);
         var set = store.Price(track.Key);
         var listed = set == null && plan != null && ListPrices.ContainsKey($"{track.Provider}|{plan}");
+        // Everything is in dollars, so that it adds up; without a rate the percentages stand alone.
         var budgets = store.Budgets(track.Key, track.Label);
-        var today = dayOf(now);
+        budgets = budgets.Count > 0 && store.Rate(budgets[^1].Currency) is { } rate
+            ? budgets.Select(budget => budget with { Amount = budget.Amount * rate }).ToList() : [];
+        // The provider's day may end later than this one, and its count comes in behind that.
+        var settled = dayOf(now.AddHours(-6));
 
         var days = new Dictionary<string, SpendDay>();
         foreach (var day in track.Logged.Keys.Union(track.UsedOn.Keys))
@@ -374,7 +378,7 @@ public static partial class Spend
             var used = track.UsedOn.GetValueOrDefault(day);
             double money = 0, tokens = 0;
             // The provider's own count is complete, except that it runs behind on the day still going.
-            if (worth is { } known && used >= 1 && (!track.Whole || string.CompareOrdinal(day, today) >= 0)
+            if (worth is { } known && used >= 1 && (!track.Whole || string.CompareOrdinal(day, settled) >= 0)
                 && got.Tokens / used < (track.Whole ? known.Tokens : known.Least) * Factor(track.Provider, day))
             {
                 var factor = Factor(track.Provider, day);
@@ -450,7 +454,7 @@ public static partial class Spend
             usage?.DisplayName ?? Account.DisplayNameOf(parsed.Provider, parsed.Slot.Length == 0 ? null : parsed.Slot),
             plan, usage != null,
             set ?? (listed ? ListPrices[$"{track.Provider}|{plan}"] : null), listed,
-            budgets.Count > 0 ? budgets[^1].Currency ?? "USD" : "USD", limit,
+            limit,
             track.Readings.Count > 0 ? track.Readings[0].At : null,
             track.Readings.Count > 0 ? track.Readings[^1].At : null,
             periods, days, StopsOf(store, track, labels), gaps);

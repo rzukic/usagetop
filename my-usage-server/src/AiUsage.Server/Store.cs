@@ -387,6 +387,24 @@ public sealed class Store : IDisposable
             reader.IsDBNull(2) ? null : reader.GetString(2)),
         account, label);
 
+    /// <summary>The currencies of all budgets that are not dollars.</summary>
+    public IReadOnlyList<string> Currencies() => Read(
+        "SELECT DISTINCT currency FROM budgets WHERE currency IS NOT NULL AND currency <> 'USD'", reader => reader.GetString(0));
+
+    /// <summary>What one of a currency is in dollars; null when that was never asked.</summary>
+    public double? Rate(string? currency) => currency is null or "USD" ? 1
+        : double.TryParse(Get("rate:" + currency), NumberStyles.Float, CultureInfo.InvariantCulture, out var rate) ? rate : null;
+
+    public void SetRate(string currency, double rate)
+    {
+        lock (_gate)
+        {
+            using var transaction = _connection.BeginTransaction();
+            Put("rate:" + currency, rate.ToString("R", CultureInfo.InvariantCulture), transaction);
+            transaction.Commit();
+        }
+    }
+
     /// <summary>
     /// Files a machine's totals. A day that comes in again replaces what was there
     /// only when it is larger: the agents delete their old logs, so a day read

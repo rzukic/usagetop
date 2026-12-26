@@ -63,11 +63,8 @@ const dayFormat = format({ day: 'numeric', month: 'short' });
 const fullFormat = format({ weekday: 'short', day: 'numeric', month: 'short' });
 const keyFormat = new Intl.DateTimeFormat('sv-SE'); // "2026-12-26"
 
-const SIGNS = { USD: '$', EUR: '€', GBP: '£' };
-
-function money(value, currency = 'USD') {
-  const sign = SIGNS[currency] || currency + ' ';
-  return sign + (value >= 10 || value === 0 ? Math.round(value).toLocaleString('en-US') : value.toFixed(2));
+function money(value) {
+  return '$' + (value >= 10 || value === 0 ? Math.round(value).toLocaleString('en-US') : value.toFixed(2));
 }
 
 function tokens(value) {
@@ -183,13 +180,13 @@ function chart(className, draw) {
   return host;
 }
 
-/** A round step that gives a chart two to four lines. */
+/** A round step that gives a chart two to five lines. */
 function step(max) {
   const power = 10 ** Math.floor(Math.log10(max || 1));
-  return [0.2, 0.5, 1, 2].map(part => part * power).find(size => max / size <= 4.5) || 5 * power;
+  return [0.2, 0.5, 1, 2].map(part => part * power).find(size => max / size <= 5.2) || 5 * power;
 }
 
-const show = (value, unit, currency) => (unit === 'money' ? money(value, currency) : tokens(value));
+const show = (value, unit) => (unit === 'money' ? money(value) : tokens(value));
 
 /** Every bucket: how much went and by whom, and the hours at a limit. */
 function spendingChart(range, accounts) {
@@ -303,7 +300,7 @@ function cyclesChart(account, periods) {
       if (!period) return null;
       const guessed = period[unit + 'Guess'] > period[unit] * 0.05 ? '~' : '';
       return [index * (wide + gap) + wide / 2, el('b', null, `${dayFormat.format(period.start)} to ${period.open ? 'now' : dayFormat.format(period.end)}`),
-        ` ${Math.round(percent(period))}%` + (times(period) && ' of ' + times(period)) + (period[unit] != null ? `, ${guessed}${show(period[unit], unit, account.currency)}` : '')];
+        ` ${Math.round(percent(period))}%` + (times(period) && ' of ' + times(period)) + (period[unit] != null ? `, ${guessed}${show(period[unit], unit)}` : '')];
     };
   });
 }
@@ -338,15 +335,15 @@ function numbers(account, range) {
   for (const [unit, name] of UNITS) {
     const used = spent(account, unit, days);
     const told = account.periods.some(period => period[unit] != null) || used.all > 0;
-    line(name, unit === view.unit, told ? (used.guess > used.all * 0.05 ? '~' : '') + show(used.all, unit, account.currency) : '—');
+    line(name, unit === view.unit, told ? (used.guess > used.all * 0.05 ? '~' : '') + show(used.all, unit) : '—');
   }
 
   const first = Math.min(account.first ?? Infinity, ...Object.keys(account.days).slice(0, 1).map(day => new Date(day + 'T00:00').getTime()));
   const months = overlap(first, account.active ? data.now : account.last ?? data.now, from, to) / MONTH;
   const used = spent(account, 'money', days).all;
-  if (account.monthly > 0 && months > 0 && used > 0) line('Per euro', false, money(used / (account.monthly * months), account.currency));
+  if (account.monthly > 0 && months > 0 && used > 0) line('Per euro', false, money(used / (account.monthly * months)));
   if (account.full) {
-    line(account.full.month ? 'Full month' : 'Full week', false, '~' + money(account.full.money, account.currency),
+    line(account.full.month ? 'Full month' : 'Full week', false, '~' + money(account.full.money),
       account.full.tokens != null && '~' + tokens(account.full.tokens));
     const by = [...account.full.models.map(modelName), ...(account.full.factor !== 1 ? [account.full.factor + '×'] : [])];
     if (by.length) list.append(el('div', 'by', el('dt'), el('dd', null, el('span', null, by.join(', ')))));

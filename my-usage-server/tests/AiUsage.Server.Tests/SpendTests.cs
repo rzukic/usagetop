@@ -225,12 +225,24 @@ public class SpendTests
         At(0, 100f);
         At(60, 60f);
 
+        // Not a euro passed off as a dollar: without a rate there is only the percentage.
+        Assert.Null(Assert.Single(Assert.Single(Of(store, 61)).Periods).Money);
+
+        Assert.Equal(["EUR"], store.Currencies());
+        store.SetRate("EUR", 1.5);
         var account = Assert.Single(Of(store, 61));
-        Assert.Equal("EUR", account.Currency);
         var period = Assert.Single(account.Periods);
-        Assert.Equal((12, 30), (period.Money!.Value, account.Full!.Money));
-        Assert.Equal(12, account.Days[Day(60)].Money, 0.01);
+        Assert.Equal((18, 45), (period.Money!.Value, account.Full!.Money));
+        Assert.Equal(18, account.Days[Day(60)].Money, 0.01);
         Assert.Null(period.Tokens);
+    }
+
+    [Fact]
+    public void Rates_are_turned_from_the_euro_to_the_dollar()
+    {
+        var rates = Prices.ParseRates("<E xmlns='x'><Cube><Cube time='2026-12-24'><Cube currency='USD' rate='1.2'/><Cube currency='GBP' rate='0.8'/></Cube></Cube></E>");
+        Assert.Equal(1.2, rates["EUR"], 0.0001);
+        Assert.Equal(1.5, rates["GBP"], 0.0001);
     }
 
     [Fact]

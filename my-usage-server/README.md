@@ -61,7 +61,7 @@ mostly say only how many percent of a limit went; tokens come from two places:
 - **The provider itself.** ChatGPT tells the whole account's tokens per day, back
   to when OpenAI began to count; the server reads them once an hour. Mistral tells
   what its budget is worth in money.
-- **Your machines.** For Claude, Antigravity and Muse a small script sends daily
+- **Your machines.** For Claude, Antigravity, Muse and Kimi a small script sends daily
   totals per provider and model, and nothing else: no prompts, no file, project or
   session names. On each machine that runs coding agents, with Node 20 or newer:
 
@@ -71,16 +71,18 @@ mostly say only how many percent of a limit went; tokens come from two places:
   ```
 
   It asks for the API token, sends what the logs still hold and then runs every
-  hour (launchd, a systemd user timer or the Task Scheduler). `node report.mjs
-  show` prints what it would send, `remove` ends it. It reads Claude Code's and
-  Codex's own logs, and T3 Code's totals where that is installed: Antigravity and
+  hour (launchd, a systemd user timer or the Task Scheduler). Where none of these
+  is, as in a container, keep `node report.mjs loop` running. `node report.mjs
+  show` prints what it would send, `remove` ends it. It reads Claude Code's,
+  Codex's and Kimi Code's own logs, and T3 Code's totals where that is installed: Antigravity and
   Muse come from there alone, as fresh as T3's usage page.
 
 One percent of a limit is worth the tokens that went divided by the percent they
 took, and a hundred of those is the limit: an estimate, which also moves with the
 models used. A day on which the limit fell and no machine reported work is filled
 in the same way and drawn paler, as estimated. Prices are LiteLLM's public list,
-fetched when a new model turns up. What a plan costs can be changed on the page.
+fetched when a new model turns up; a budget in another currency is turned into
+dollars at the European Central Bank's rate. What a plan costs can be changed on the page.
 
 ### Accounts
 

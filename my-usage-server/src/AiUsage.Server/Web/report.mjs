@@ -6,6 +6,8 @@
 //   node report.mjs setup https://usage.example.com   asks for the token, sends
 //                                                     everything, then every hour
 //   node report.mjs                                   send what is new
+//   node report.mjs loop                              the same every hour, where
+//                                                     no scheduler is, as in a container
 //   node report.mjs show                              print it instead of sending
 //   node report.mjs remove                            stop and forget the token
 
@@ -117,6 +119,20 @@ async function readCodex(since) {
   return total.rows;
 }
 
+/** Kimi Code notes what every request took. */
+async function readKimi(since) {
+  const total = counter();
+  for (const path of logs(join(HOME, '.kimi-code', 'sessions'), since)) {
+    for await (const { type, time, model, usage } of lines(path, '"usage.record"')) {
+      if (type !== 'usage.record' || !usage || !(time >= since)) continue;
+      const name = String(model).split('/').at(-1);
+      total.add(dayOf(time), 'kimi', name.startsWith('kimi') ? name : `kimi-${name}`, number(usage.inputOther), number(usage.inputCacheRead),
+        number(usage.inputCacheCreation), 0, number(usage.output));
+    }
+  }
+  return total.rows;
+}
+
 /** T3 Code's own daily totals, where it runs: the only source for Antigravity and Muse, and older than most logs. */
 function readT3(since) {
   const total = counter();
@@ -125,7 +141,9 @@ function readT3(since) {
     const cache = JSON.parse(readFileSync(join(process.env.T3CODE_HOME || join(HOME, '.t3'), 'userdata', 'usage-summary-cache-v1.json'), 'utf8'));
     const buckets = [].concat(cache.entries || []).flatMap(entry => (entry.summary && entry.summary.buckets) || []);
     for (const { day, provider, model, totals, costUsd, costSource } of buckets) {
-      if (!names[provider] || !totals || !(Date.parse(day) >= since - DAY)) continue;
+      // Totals nothing else here knows are sent again for a month: they can come in late.
+      const from = provider === 'antigravity' || provider === 'muse' ? since - 30 * DAY : since - DAY;
+      if (!names[provider] || !totals || !(Date.parse(day) >= from)) continue;
       total.add(day, names[provider], String(model), number(totals.uncachedInputTokens), number(totals.cachedInputTokens),
         number(totals.cacheCreationTokens), 0, number(totals.outputTokens), costSource === 'unpriced' ? undefined : costUsd);
     }
@@ -154,7 +172,7 @@ async function collect(since) {
   const seen = new Set(), own = join(HOME, '.claude', 'projects');
   const usual = existsSync(own) ? realpathSync(own) : own;
   const logged = new Map(await readClaude(usual, since, seen));
-  for (const [key, row] of await readCodex(since)) logged.set(key, row);
+  for (const rows of [await readCodex(since), await readKimi(since)]) for (const [key, row] of rows) logged.set(key, row);
   const rows = fuller(logged, readT3(since));
 
   // T3 looks at the usual folder only, so work from any other comes on top.
@@ -240,6 +258,9 @@ function schedule() {
   } else if (platform() === 'win32') {
     run('schtasks', '/Create', '/F', '/SC', 'HOURLY', '/TN', NAME, '/TR', `"${node()}" "${SCRIPT}"`);
   } else {
+    try { run('systemctl', '--user', 'show-environment'); } catch {
+      throw new Error(`Sent, but nothing here can run it every hour. Keep "node ${SCRIPT} loop" running, or call "node ${SCRIPT}" from outside.`);
+    }
     mkdirSync(UNITS, { recursive: true });
     writeFileSync(join(UNITS, `${NAME}.service`), `[Service]\nType=oneshot\nNice=15\nEnvironment="USAGETOP_HOME=${FOLDER}"\nExecStart="${node()}" "${SCRIPT}"\n`);
     writeFileSync(join(UNITS, `${NAME}.timer`), '[Timer]\nOnBootSec=5min\nOnUnitActiveSec=1h\n\n[Install]\nWantedBy=timers.target\n');
@@ -278,8 +299,13 @@ async function main([command, address]) {
     rmSync(CONFIG, { force: true });
     rmSync(SCRIPT, { force: true });
     console.log('Removed');
+  } else if (command === 'loop') {
+    for (;;) {
+      await send().catch(problem => console.error(problem.message));
+      await new Promise(resolve => setTimeout(resolve, 3_600_000));
+    }
   } else if (!command) await send();
-  else throw new Error('setup <address>, show or remove');
+  else throw new Error('setup <address>, show, loop or remove');
 }
 
 main(process.argv.slice(2)).catch(problem => { console.error(problem.message); process.exitCode = 1; });

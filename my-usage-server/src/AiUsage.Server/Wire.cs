@@ -56,8 +56,8 @@ public static class Wire
     }
 
     /// <summary>
-    /// Every plan with what went and what could have, per cycle and per day. Money
-    /// is at API prices in dollars unless the account has a currency of its own.
+    /// Every plan with what went, per cycle and per day, and what each cycle gave.
+    /// Money is at API prices, always in dollars.
     /// </summary>
     public static JsonObject Spend(
         IReadOnlyList<SpendAccount> accounts,
@@ -86,7 +86,6 @@ public static class Wire
                 ["active"] = account.Active,
                 ["monthly"] = account.Monthly,
                 ["listed"] = account.Listed,
-                ["currency"] = account.Currency,
                 ["full"] = account.Full is { } full
                     ? new JsonObject
                     {

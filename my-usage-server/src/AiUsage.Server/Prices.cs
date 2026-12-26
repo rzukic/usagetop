@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text.Json;
+using System.Xml.Linq;
 
 namespace AiUsage.Server;
 
@@ -13,15 +15,18 @@ public sealed record ModelPrice(double Input, double Cached, double Written, dou
 /// <summary>
 /// API list prices, from LiteLLM's public table. It is asked for only when a
 /// machine has sent work for a model without a price, and then at most once a day;
-/// nothing about the user goes with the request.
+/// nothing about the user goes with the request. The same for the European Central
+/// Bank's daily rates, while a provider tells its budget in another currency.
 /// </summary>
 public sealed class Prices(Store store, HttpClient http, ILogger<Prices> logger) : BackgroundService
 {
     private const string Source = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
+    private const string RateSource = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
     private static readonly TimeSpan Again = TimeSpan.FromDays(1);
+    private static readonly TimeSpan Look = TimeSpan.FromHours(1);
 
     private readonly SemaphoreSlim _wake = new(0, 1);
-    private DateTimeOffset _asked = DateTimeOffset.MinValue;
+    private DateTimeOffset _asked = DateTimeOffset.MinValue, _askedRates = DateTimeOffset.MinValue;
     private IReadOnlyDictionary<string, ModelPrice> _table = new Dictionary<string, ModelPrice>();
 
     /// <summary>The rows with a price wherever one is known; what a machine worked out itself stands.</summary>
@@ -40,8 +45,9 @@ public sealed class Prices(Store store, HttpClient http, ILogger<Prices> logger)
         {
             try
             {
+                await RatesAsync(stopping);
                 await PriceAsync(stopping);
-                await _wake.WaitAsync(Again, stopping);
+                await _wake.WaitAsync(Look, stopping);
             }
             catch (OperationCanceledException) when (stopping.IsCancellationRequested) { break; }
             catch (Exception exception)
@@ -50,6 +56,29 @@ public sealed class Prices(Store store, HttpClient http, ILogger<Prices> logger)
                 await Task.Delay(TimeSpan.FromMinutes(5), stopping).ContinueWith(_ => { }, CancellationToken.None);
             }
         }
+    }
+
+    private async Task RatesAsync(CancellationToken cancellation)
+    {
+        var currencies = store.Currencies();
+        if (currencies.Count == 0 || DateTimeOffset.UtcNow - _askedRates < Again) return;
+        _askedRates = DateTimeOffset.UtcNow;
+        var rates = ParseRates(await http.GetStringAsync(RateSource, cancellation));
+        foreach (var currency in currencies)
+        {
+            if (rates.TryGetValue(currency, out var rate)) store.SetRate(currency, rate);
+        }
+    }
+
+    /// <summary>What one of each currency is in dollars, from a table of what a euro is in each.</summary>
+    internal static IReadOnlyDictionary<string, double> ParseRates(string xml)
+    {
+        var table = XDocument.Parse(xml).Descendants()
+            .Where(cube => cube.Attribute("currency") != null && cube.Attribute("rate") != null)
+            .ToDictionary(cube => cube.Attribute("currency")!.Value, cube => double.Parse(cube.Attribute("rate")!.Value, CultureInfo.InvariantCulture));
+        if (!table.TryGetValue("USD", out var dollars)) return new Dictionary<string, double>();
+        table["EUR"] = 1;
+        return table.Where(pair => pair.Value > 0).ToDictionary(pair => pair.Key, pair => dollars / pair.Value);
     }
 
     internal async Task PriceAsync(CancellationToken cancellation)
