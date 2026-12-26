@@ -41,6 +41,11 @@ builder.Services.AddSingleton(services => new Notifier(
 builder.Services.AddSingleton<Poller>();
 builder.Services.AddHostedService(services => services.GetRequiredService<Poller>());
 builder.Services.AddSingleton<SignInService>();
+builder.Services.AddSingleton(services => new Prices(
+    services.GetRequiredService<Store>(),
+    new HttpClient { Timeout = TimeSpan.FromMinutes(2) },
+    services.GetRequiredService<ILogger<Prices>>()));
+builder.Services.AddHostedService(services => services.GetRequiredService<Prices>());
 
 var app = builder.Build();
 Api.Map(app, apiToken);

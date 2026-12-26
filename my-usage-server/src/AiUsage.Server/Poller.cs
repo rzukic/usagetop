@@ -1,4 +1,5 @@
 using AiUsage.Data;
+using AiUsage.Providers;
 
 namespace AiUsage.Server;
 
@@ -147,6 +148,7 @@ public sealed class Poller(
 
             var after = Merge(before, fetched, accounts);
             store.Record(after, asked);
+            await ReadAccountTokensAsync(fetched, cancellation);
             Volatile.Write(ref _current, after);
 
             var earlier = new Dictionary<string, ProviderUsage>(StringComparer.Ordinal);
@@ -165,6 +167,30 @@ public sealed class Poller(
         finally
         {
             _turn.Release();
+        }
+    }
+
+    /// <summary>How often a provider is asked for a whole account's tokens: they are totals of a day.</summary>
+    private static readonly TimeSpan TokensEvery = TimeSpan.FromHours(1);
+
+    private readonly Dictionary<string, DateTimeOffset> _tokensAsked = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The tokens ChatGPT counted for the account, once an hour, right after a
+    /// reading that worked: the token is fresh then and nobody else holds it.
+    /// </summary>
+    private async Task ReadAccountTokensAsync(Snapshot fetched, CancellationToken cancellation)
+    {
+        foreach (var usage in fetched.Usages)
+        {
+            if (usage is not { Id: ProviderId.ChatGpt, State: UsageState.Ok, Stale: false }) continue;
+            var now = DateTimeOffset.UtcNow;
+            if (_tokensAsked.TryGetValue(usage.AccountKey, out var last) && now - last < TokensEvery) continue;
+            _tokensAsked[usage.AccountKey] = now;
+
+            var days = await ChatGptProvider.DailyTokensAsync(credentials.For(usage.Slot), cancellation);
+            if (days is { Count: > 0 }) store.RecordAccountTokens(usage.AccountKey, days);
+            else logger.LogInformation("{Account} did not say how many tokens it used", usage.AccountKey);
         }
     }
 

@@ -8,6 +8,17 @@ namespace AiUsage.Server;
 /// <summary>One stored reading of a window.</summary>
 public readonly record struct Reading(DateTimeOffset At, float Percent, DateTimeOffset? ResetAt, bool Stale);
 
+/// <summary>What one cycle of a window was worth in money.</summary>
+public readonly record struct Budget(DateTimeOffset ResetAt, double Amount, string? Currency);
+
+/// <summary>One model's tokens on one machine and day, and what they would cost through the API.</summary>
+public sealed record WorkRow(
+    string Day, string Provider, string Model,
+    long Input, long Cached, long Written, long WrittenLong, long Output, double? Usd = null)
+{
+    public long Tokens => Input + Cached + Written + Output;
+}
+
 /// <summary>
 /// Every reading, kept. The apps thin their history out because a phone's
 /// preferences file has to stay small; here a row is forty bytes and a year of
@@ -63,6 +74,39 @@ public sealed class Store : IDisposable
                 percent REAL NOT NULL
             ) WITHOUT ROWID;
 
+            -- What the coding agents on each machine went through, a day at a time.
+            CREATE TABLE IF NOT EXISTS work (
+                machine      TEXT    NOT NULL,
+                day          TEXT    NOT NULL,   -- "2026-12-26", in the machine's own time
+                provider     TEXT    NOT NULL,
+                model        TEXT    NOT NULL,
+                input        INTEGER NOT NULL,
+                cached       INTEGER NOT NULL,
+                written      INTEGER NOT NULL,   -- into the cache, the long-lived part included
+                written_long INTEGER NOT NULL,
+                output       INTEGER NOT NULL,
+                usd          REAL,               -- at API prices; null until a price is known
+                PRIMARY KEY (machine, day, provider, model)
+            ) WITHOUT ROWID;
+
+            -- The whole account's tokens, from the provider itself (ChatGPT).
+            CREATE TABLE IF NOT EXISTS account_tokens (
+                account TEXT    NOT NULL,
+                day     TEXT    NOT NULL,
+                tokens  INTEGER NOT NULL,
+                PRIMARY KEY (account, day)
+            ) WITHOUT ROWID;
+
+            -- What a cycle of a window was worth, from a provider that says so (Mistral).
+            CREATE TABLE IF NOT EXISTS budgets (
+                account  TEXT    NOT NULL,
+                label    TEXT    NOT NULL,
+                reset_at INTEGER NOT NULL,
+                amount   REAL    NOT NULL,
+                currency TEXT,
+                PRIMARY KEY (account, label, reset_at)
+            ) WITHOUT ROWID;
+
             CREATE TABLE IF NOT EXISTS kv (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -103,6 +147,11 @@ public sealed class Store : IDisposable
 
                 foreach (var window in usage.Windows)
                 {
+                    if (window is { Budget: { } budget, ResetAt: { } cycle } && !usage.Stale)
+                    {
+                        RecordBudget(provider, window.Label, cycle, budget, window.Currency, transaction);
+                    }
+
                     if (window.RemainingPercent is not { } percent) continue;
 
                     var reading = new Reading(now, percent, window.ResetAt, usage.Stale);
@@ -310,6 +359,155 @@ public sealed class Store : IDisposable
             using var command = _connection.CreateCommand();
             command.CommandText = "SELECT COUNT(*) FROM readings";
             return (long)(command.ExecuteScalar() ?? 0L);
+        }
+    }
+
+    // ---- Work and money ---------------------------------------------------
+
+    private void RecordBudget(string account, string label, DateTimeOffset reset, double amount, string? currency, SqliteTransaction transaction)
+    {
+        using var command = _connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText =
+            "INSERT OR REPLACE INTO budgets (account, label, reset_at, amount, currency) VALUES ($account, $label, $reset, $amount, $currency)";
+        command.Parameters.AddWithValue("$account", account);
+        command.Parameters.AddWithValue("$label", label);
+        command.Parameters.AddWithValue("$reset", reset.ToUnixTimeMilliseconds());
+        command.Parameters.AddWithValue("$amount", amount);
+        command.Parameters.AddWithValue("$currency", (object?)currency ?? DBNull.Value);
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>Every budget seen for a window, oldest cycle first.</summary>
+    public IReadOnlyList<Budget> Budgets(string account, string label) => Read(
+        "SELECT reset_at, amount, currency FROM budgets WHERE account = $a AND label = $b ORDER BY reset_at",
+        reader => new Budget(
+            DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(0)),
+            reader.GetDouble(1),
+            reader.IsDBNull(2) ? null : reader.GetString(2)),
+        account, label);
+
+    /// <summary>
+    /// Files a machine's totals. A day that comes in again replaces what was there
+    /// only when it is larger: the agents delete their old logs, so a day read
+    /// again later may have lost part of itself, but it never truly shrinks.
+    /// </summary>
+    public int RecordWork(string machine, IReadOnlyList<WorkRow> rows, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            using var transaction = _connection.BeginTransaction();
+            var kept = 0;
+            foreach (var group in rows.GroupBy(row => (row.Day, row.Provider)))
+            {
+                using (var sum = _connection.CreateCommand())
+                {
+                    sum.Transaction = transaction;
+                    sum.CommandText =
+                        "SELECT COALESCE(SUM(input + cached + written + output), 0) FROM work WHERE machine = $m AND day = $d AND provider = $p";
+                    sum.Parameters.AddWithValue("$m", machine);
+                    sum.Parameters.AddWithValue("$d", group.Key.Day);
+                    sum.Parameters.AddWithValue("$p", group.Key.Provider);
+                    if ((long)(sum.ExecuteScalar() ?? 0L) > group.Sum(row => row.Tokens)) continue;
+                    sum.CommandText = "DELETE FROM work WHERE machine = $m AND day = $d AND provider = $p";
+                    sum.ExecuteNonQuery();
+                }
+
+                foreach (var row in group)
+                {
+                    using var insert = _connection.CreateCommand();
+                    insert.Transaction = transaction;
+                    insert.CommandText =
+                        """
+                        INSERT OR REPLACE INTO work (machine, day, provider, model, input, cached, written, written_long, output, usd)
+                        VALUES ($m, $d, $p, $model, $input, $cached, $written, $long, $output, $usd)
+                        """;
+                    insert.Parameters.AddWithValue("$m", machine);
+                    insert.Parameters.AddWithValue("$d", row.Day);
+                    insert.Parameters.AddWithValue("$p", row.Provider);
+                    insert.Parameters.AddWithValue("$model", row.Model);
+                    insert.Parameters.AddWithValue("$input", row.Input);
+                    insert.Parameters.AddWithValue("$cached", row.Cached);
+                    insert.Parameters.AddWithValue("$written", row.Written);
+                    insert.Parameters.AddWithValue("$long", row.WrittenLong);
+                    insert.Parameters.AddWithValue("$output", row.Output);
+                    insert.Parameters.AddWithValue("$usd", (object?)row.Usd ?? DBNull.Value);
+                    insert.ExecuteNonQuery();
+                    kept++;
+                }
+            }
+
+            Put("machine:" + machine, now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture), transaction);
+            transaction.Commit();
+            return kept;
+        }
+    }
+
+    /// <summary>All machines' work, per machine, day, provider and model.</summary>
+    public IReadOnlyList<(string Machine, WorkRow Row)> Work(bool unpriced = false) => Read(
+        "SELECT machine, day, provider, model, input, cached, written, written_long, output, usd FROM work"
+            + (unpriced ? " WHERE usd IS NULL" : "") + " ORDER BY day",
+        reader => (reader.GetString(0), new WorkRow(
+            reader.GetString(1), reader.GetString(2), reader.GetString(3),
+            reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8),
+            reader.IsDBNull(9) ? null : reader.GetDouble(9))));
+
+    /// <summary>Prices the rows of a model that came in before its price was known.</summary>
+    public void PriceWork(string machine, WorkRow row, double usd)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "UPDATE work SET usd = $usd WHERE machine = $m AND day = $d AND provider = $p AND model = $model";
+            command.Parameters.AddWithValue("$usd", usd);
+            command.Parameters.AddWithValue("$m", machine);
+            command.Parameters.AddWithValue("$d", row.Day);
+            command.Parameters.AddWithValue("$p", row.Provider);
+            command.Parameters.AddWithValue("$model", row.Model);
+            command.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>When each machine last sent its totals.</summary>
+    public IReadOnlyList<(string Machine, DateTimeOffset At)> Machines() => Read(
+        "SELECT substr(key, 9), value FROM kv WHERE key LIKE 'machine:%' ORDER BY key",
+        reader => (reader.GetString(0), DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(reader.GetString(1), CultureInfo.InvariantCulture))));
+
+    public void RecordAccountTokens(string account, IReadOnlyDictionary<DateOnly, long> days)
+    {
+        lock (_gate)
+        {
+            using var transaction = _connection.BeginTransaction();
+            foreach (var (day, tokens) in days)
+            {
+                using var command = _connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = "INSERT OR REPLACE INTO account_tokens (account, day, tokens) VALUES ($a, $d, $t)";
+                command.Parameters.AddWithValue("$a", account);
+                command.Parameters.AddWithValue("$d", day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                command.Parameters.AddWithValue("$t", tokens);
+                command.ExecuteNonQuery();
+            }
+            transaction.Commit();
+        }
+    }
+
+    public IReadOnlyList<(string Account, string Day, long Tokens)> AccountTokens() => Read(
+        "SELECT account, day, tokens FROM account_tokens ORDER BY day",
+        reader => (reader.GetString(0), reader.GetString(1), reader.GetInt64(2)));
+
+    private List<T> Read<T>(string sql, Func<SqliteDataReader, T> row, string? a = null, string? b = null)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = sql;
+            if (a != null) command.Parameters.AddWithValue("$a", a);
+            if (b != null) command.Parameters.AddWithValue("$b", b);
+            var rows = new List<T>();
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) rows.Add(row(reader));
+            return rows;
         }
     }
 

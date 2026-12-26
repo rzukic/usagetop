@@ -236,3 +236,28 @@ public class AntigravityProviderTests
         Assert.Equal(("Standard", "work-project"), AntigravityProvider.Account(managed.RootElement));
     }
 }
+
+public class WorthTests
+{
+    [Fact]
+    public void Chatgpt_tells_the_accounts_tokens_day_by_day()
+    {
+        // As backend-api/wham/profiles/me answers, cut down to what is read.
+        var days = ChatGptProvider.ParseDailyTokens(
+            """{"stats":{"lifetime_tokens":9,"daily_usage_buckets":[{"start_date":"2026-12-25","tokens":53472703},{"start_date":"2026-12-26","tokens":0},{"start_date":"soon","tokens":5}]}}""");
+
+        Assert.Equal(new Dictionary<DateOnly, long> { [new DateOnly(2026, 12, 25)] = 53_472_703 }, days);
+        Assert.Null(ChatGptProvider.ParseDailyTokens("""{"stats":null}"""));
+        Assert.Null(ChatGptProvider.ParseDailyTokens("<html>"));
+    }
+
+    [Fact]
+    public void Mistral_keeps_what_the_budget_is_worth()
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(
+            """{"vibe_budget":{"usage_percentage":40,"initial_budget":30,"currency":"EUR","reset_at":"2027-01-01T00:00:00Z"}}""");
+        var window = Assert.Single(MistralProvider.Budgets(document.RootElement));
+
+        Assert.Equal((30d, "EUR", 60f), (window.Budget!.Value, window.Currency, window.RemainingPercent!.Value));
+    }
+}

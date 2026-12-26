@@ -14,22 +14,14 @@ public sealed class ChatGptProvider : IUsageProvider
     public ProviderId Id => ProviderId.ChatGpt;
 
     private const string Endpoint = "https://chatgpt.com/backend-api/wham/usage";
+    private const string ProfileEndpoint = "https://chatgpt.com/backend-api/wham/profiles/me";
     private const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ai-usage/1.0";
 
     public async Task<ProviderUsage> FetchAsync(
         Credentials credentials,
         CancellationToken cancellation = default)
     {
-        var token = credentials.Token(Id);
-        if (token == null) return NotConfigured(Id, "No token");
-
-        var headers = new Dictionary<string, string>
-        {
-            ["Authorization"] = $"Bearer {token}",
-            ["Accept"] = "application/json",
-            ["User-Agent"] = UserAgent,
-        };
-        if (credentials.AccountId(Id) is { } account) headers["chatgpt-account-id"] = account;
+        if (Headers(credentials) is not { } headers) return NotConfigured(Id, "No token");
 
         HttpResponse response;
         try
@@ -68,6 +60,60 @@ public sealed class ChatGptProvider : IUsageProvider
             Windows = windows,
             Plan = PrettyPlan(Text(root, "plan_type")),
         };
+    }
+
+    /// <summary>
+    /// The tokens the whole account went through each day, on every device, as
+    /// far back as OpenAI keeps them: what the Codex CLI's own usage page is drawn
+    /// from. The only provider that tells. Null when it did not answer.
+    /// </summary>
+    public static async Task<IReadOnlyDictionary<DateOnly, long>?> DailyTokensAsync(
+        Credentials credentials,
+        CancellationToken cancellation = default)
+    {
+        if (Headers(credentials) is not { } headers) return null;
+        try
+        {
+            var response = await Http.GetAsync(ProfileEndpoint, headers, cancellation);
+            return response.Code == 200 ? ParseDailyTokens(response.Body) : null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellation.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    internal static IReadOnlyDictionary<DateOnly, long>? ParseDailyTokens(string body)
+    {
+        using var document = Parse(body);
+        if (document == null
+            || Object(document.RootElement, "stats") is not { } stats
+            || Array(stats, "daily_usage_buckets") is not { } buckets)
+        {
+            return null;
+        }
+
+        var days = new Dictionary<DateOnly, long>();
+        foreach (var bucket in buckets.EnumerateArray())
+        {
+            if (!DateOnly.TryParseExact(Text(bucket, "start_date"), "yyyy-MM-dd", out var day)) continue;
+            var tokens = Integer(bucket, "tokens");
+            if (tokens > 0) days[day] = tokens;
+        }
+        return days;
+    }
+
+    private static Dictionary<string, string>? Headers(Credentials credentials)
+    {
+        if (credentials.Token(ProviderId.ChatGpt) is not { } token) return null;
+        var headers = new Dictionary<string, string>
+        {
+            ["Authorization"] = $"Bearer {token}",
+            ["Accept"] = "application/json",
+            ["User-Agent"] = UserAgent,
+        };
+        if (credentials.AccountId(ProviderId.ChatGpt) is { } account) headers["chatgpt-account-id"] = account;
+        return headers;
     }
 
     /// <summary>The usage payload names the tier directly: `plan_type` is `plus`, `pro`, ...</summary>

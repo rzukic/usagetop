@@ -33,6 +33,45 @@ public static class Api
 
     public sealed record PriceBody(double? Monthly);
 
+    public sealed record WorkDay(
+        string? Day, string? Provider, string? Model,
+        long Input, long Cached, long Written, long WrittenLong, long Output, double? Usd);
+
+    public sealed record WorkBody(string? Machine, List<WorkDay>? Days);
+
+    private const int MaxWorkRows = 20_000;
+
+    /// <summary>The rows of a report, or what is wrong with it: all of it counts or none.</summary>
+    internal static (IReadOnlyList<WorkRow>? Rows, string? Wrong) WorkRows(WorkBody body)
+    {
+        if (body.Machine?.Trim() is not { Length: > 0 and <= 60 } || body.Days is not { Count: <= MaxWorkRows } days)
+        {
+            return (null, "Give a machine and its days");
+        }
+
+        var rows = new List<WorkRow>(days.Count);
+        foreach (var day in days)
+        {
+            var counts = new[] { day.Input, day.Cached, day.Written, day.WrittenLong, day.Output };
+            if (!DateOnly.TryParseExact(day.Day, "yyyy-MM-dd", out _)
+                || ProviderCatalog.FromKey(day.Provider ?? "") is not { } provider
+                || day.Model is not { Length: > 0 and <= 100 } model
+                || counts.Any(count => count is < 0 or > 1_000_000_000_000)
+                || day.WrittenLong > day.Written
+                || day.Usd is < 0 or > 1_000_000)
+            {
+                return (null, $"Not a day's total: number {rows.Count + 1}");
+            }
+
+            rows.Add(new WorkRow(day.Day!, provider.Key, model, day.Input, day.Cached, day.Written, day.WrittenLong, day.Output, day.Usd));
+        }
+        return (rows, null);
+    }
+
+    /// <summary>"Europe/Vienna", or UTC for a name this machine does not know.</summary>
+    internal static TimeZoneInfo Zone(string? name) =>
+        name is { Length: > 0 and < 64 } && TimeZoneInfo.TryFindSystemTimeZoneById(name, out var zone) ? zone : TimeZoneInfo.Utc;
+
     public static void Map(WebApplication app, string apiToken)
     {
         // Open, and says nothing: for a supervisor to tell the process is up.
@@ -98,10 +137,25 @@ public static class Api
         api.MapGet("/credentials", (Credentials credentials) => Results.Json(
             credentials.Accounts().Select(account => Describe(account, credentials)).ToList()));
 
-        // What the plans have been worth: every finished cycle of every long
-        // window, and what each account costs a month.
-        api.MapGet("/plans", (Store store, Poller poller) =>
-            Results.Json(Wire.Plans(Plans.Of(store, poller.Current, DateTimeOffset.UtcNow))));
+        // What every plan was used for against what it would have allowed. Days
+        // are cut in the time zone of whoever asks.
+        api.MapGet("/spend", (Store store, Poller poller, string? tz) =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            return Results.Json(Wire.Spend(Spend.Of(store, poller.Current, now, Zone(tz)), store.Machines(), now));
+        });
+
+        // A machine's daily token totals per provider and model, from report.mjs.
+        // Totals only: there is no field for anything else.
+        api.MapPut("/work", (WorkBody body, Store store, Prices prices) =>
+        {
+            var (rows, wrong) = WorkRows(body);
+            if (rows == null) return Results.Json(new { error = wrong }, statusCode: 400);
+
+            var kept = store.RecordWork(body.Machine!.Trim(), prices.Fill(rows), DateTimeOffset.UtcNow);
+            prices.Wake();
+            return Results.Json(new { kept });
+        });
 
         // What an account actually costs. Null forgets it and falls back to the
         // guess for its plan, which is only ever a starting point.

@@ -120,7 +120,11 @@ public sealed record UsageWindow(
     /// be spent on coding workflows, so it is not part of what the subscription
     /// gives you.
     /// </summary>
-    bool CountsTowardCombined = true);
+    bool CountsTowardCombined = true,
+    /// <summary>What the whole window is worth in money, for a provider that says so (Mistral).</summary>
+    double? Budget = null,
+    /// <summary>The budget's currency as the provider names it, e.g. "EUR".</summary>
+    string? Currency = null);
 
 public sealed record ProviderUsage
 {

@@ -106,7 +106,9 @@ public sealed class MistralProvider : IUsageProvider
             100f - usedPercent,
             ParseInstant(Text(json, "reset_at")),
             detail,
-            countsTowardCombined);
+            countsTowardCombined,
+            cap > 0.0 ? cap : null,
+            currency);
     }
 
     private static async Task<string?> PlanNameAsync(

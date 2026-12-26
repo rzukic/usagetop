@@ -1,27 +1,33 @@
 'use strict';
 
-// What the plans have been worth: every finished cycle of every long window,
-// added up by subscription and by month. The server sends the cycles and the
-// price of each account; the adding up happens here, so a month can be read
-// either way without a second round trip.
+// What every plan was used for, in tokens and at API prices, and how far each cycle
+// of its limit went. The server works it out (Spend.cs); this page adds it up over
+// the range picked and draws it.
 
 const TOKEN_KEY = 'aiusage-token';
-const DAY = 86_400_000;
-
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const MONTH = 30.4 * DAY;
+const SVG = 'http://www.w3.org/2000/svg';
 const $ = id => document.getElementById(id);
 
-function el(tag, className, text) {
+function el(tag, className, ...content) {
   const node = document.createElement(tag);
   if (className) node.className = className;
+  node.append(...content.filter(part => part != null && part !== false));
+  return node;
+}
+
+function svg(tag, attributes, text) {
+  const node = document.createElementNS(SVG, tag);
+  for (const [name, value] of Object.entries(attributes || {})) node.setAttribute(name, value);
   if (text != null) node.textContent = text;
   return node;
 }
 
-function token() {
-  try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
-}
+// ---- The server ---------------------------------------------------------------
 
-let memoryToken = token();
+let memoryToken = (() => { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } })();
 
 function setToken(value) {
   try {
@@ -43,272 +49,381 @@ async function api(method, path, body) {
     body: body ? JSON.stringify(body) : undefined,
     cache: 'no-store',
   });
-
   if (response.status === 401) throw new Unauthorized('The server refused that token.');
   if (response.status === 204) return null;
-
   const answer = await response.json().catch(() => null);
   if (!response.ok) throw new Error((answer && answer.error) || 'The server answered ' + response.status);
   return answer;
 }
 
-// ---- Numbers --------------------------------------------------------------
+// ---- Words ----------------------------------------------------------------------
 
-const money = value => '€' + value.toFixed(2);
-const percentText = value => Math.round(value) + '%';
+const format = options => new Intl.DateTimeFormat('en-GB', options);
+const dayFormat = format({ day: 'numeric', month: 'short' });
+const fullFormat = format({ weekday: 'short', day: 'numeric', month: 'short' });
+const keyFormat = new Intl.DateTimeFormat('sv-SE'); // "2026-12-26"
 
-const MONTH_FORMAT = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' });
+const SIGNS = { USD: '$', EUR: '€', GBP: '£' };
 
-/** The month a cycle belongs to: the one its middle fell in. */
-function monthOf(period) {
-  return new Date((Date.parse(period.start) + Date.parse(period.end)) / 2);
+function money(value, currency = 'USD') {
+  const sign = SIGNS[currency] || currency + ' ';
+  return sign + (value >= 10 || value === 0 ? Math.round(value).toLocaleString('en-US') : value.toFixed(2));
 }
 
-const monthKey = date => date.getFullYear() * 12 + date.getMonth();
-
-const daysOf = period => (Date.parse(period.end) - Date.parse(period.start)) / DAY;
-
-/** How much of a set of cycles went, weighted by how long each one ran. */
-function usedOf(periods) {
-  const days = periods.reduce((sum, period) => sum + daysOf(period), 0);
-  if (!(days > 0)) return 0;
-  return periods.reduce((sum, period) => sum + period.used * daysOf(period), 0) / days;
+function tokens(value) {
+  if (value >= 1e9) return (value / 1e9).toFixed(value >= 1e10 ? 1 : 2) + 'B';
+  if (value >= 1e6) return Math.round(value / 1e6) + 'M';
+  return value > 0 ? '<1M' : '0';
 }
 
-/** One account's cycles, newest month first, each with what it came to. */
-function monthsOf(account) {
-  const groups = new Map();
-  for (const period of account.periods) {
-    const date = monthOf(period);
-    const key = monthKey(date);
-    if (!groups.has(key)) groups.set(key, { date, periods: [] });
-    groups.get(key).periods.push(period);
+/** "claude-opus-5-6" as "Opus 5.6", "gpt-6.3-astra" as "GPT 6.3 Astra". */
+function modelName(id) {
+  return id.replace(/^claude-/, '').replace(/-\d{8}$/, '').replace(/(\d)-(?=\d)/g, '$1.').split('-')
+    .map(word => (word === 'gpt' ? 'GPT' : word.charAt(0).toUpperCase() + word.slice(1))).join(' ');
+}
+
+function hours(ms) {
+  return ms < 1.5 * HOUR ? Math.round(ms / 60_000) + ' min' : Math.round(ms / HOUR) + ' h';
+}
+
+function ago(time) {
+  const minutes = Math.floor((Date.now() - time) / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return minutes + 'm ago';
+  return minutes < 2880 ? Math.floor(minutes / 60) + 'h ago' : Math.floor(minutes / 1440) + 'd ago';
+}
+
+// ---- The range ---------------------------------------------------------------------
+
+const RANGES = [['week', 'Week'], ['month', 'Month'], ['quarter', '3 months'], ['all', 'All']];
+const UNITS = [['money', 'API price'], ['tokens', 'Tokens']];
+const view = { range: 'month', unit: 'money' };
+
+let data = null;
+
+const dayStart = time => new Date(time).setHours(0, 0, 0, 0);
+/** Days are counted with the calendar, so a clock change does not shift them. */
+const addDays = (time, count) => { const date = new Date(time); date.setDate(date.getDate() + count); return date.getTime(); };
+const sum = values => values.reduce((total, value) => total + (value || 0), 0);
+
+/** From when to when, cut into days, or into weeks when there would be too many. */
+function buckets() {
+  const today = dayStart(data.now);
+  let from = { week: addDays(today, -6), month: addDays(today, -29), quarter: addDays(today, -89) }[view.range];
+  if (from == null) {
+    const first = Math.min(today, ...data.accounts.flatMap(account => [
+      account.first || today, ...Object.keys(account.days).slice(0, 1).map(day => new Date(day + 'T00:00').getTime())]));
+    from = dayStart(first);
   }
-
-  return [...groups.entries()]
-    .sort((a, b) => b[0] - a[0])
-    .map(([, group]) => {
-      const used = usedOf(group.periods);
-      const paid = account.monthly;
-      return {
-        date: group.date,
-        periods: group.periods,
-        used,
-        paid,
-        unused: paid == null ? null : paid * (1 - used / 100),
-        partial: group.periods.some(period => !period.complete),
-      };
-    });
-}
-
-/** An account's whole history: what it cost, how much went, what was left. */
-function summaryOf(account) {
-  const months = monthsOf(account);
-  const paid = account.monthly == null ? null : account.monthly * months.length;
-  const unused = account.monthly == null
-    ? null
-    : months.reduce((sum, month) => sum + month.unused, 0);
-
-  return {
-    months,
-    paid,
-    unused,
-    used: paid ? 100 * (1 - unused / paid) : usedOf(account.periods),
-  };
-}
-
-// ---- Drawing --------------------------------------------------------------
-
-function tone(used) {
-  return used >= 85 ? 'normal' : used >= 60 ? 'warning' : 'critical';
-}
-
-function bar(used) {
-  const track = el('div', 'plan-bar');
-  const fill = el('div', 'fill-' + tone(used));
-  fill.style.width = Math.min(Math.max(used, 0), 100) + '%';
-  track.append(fill);
-  return track;
-}
-
-function figure(value, label) {
-  const box = el('div');
-  box.append(el('span', 'figure', value), el('span', 'label', label));
-  return box;
-}
-
-function drawTotals(accounts) {
-  const host = $('totals');
-  host.replaceChildren();
-
-  const priced = accounts.filter(account => account.monthly != null);
-  const paid = priced.reduce((sum, account) => sum + summaryOf(account).paid, 0);
-  const unused = priced.reduce((sum, account) => sum + summaryOf(account).unused, 0);
-  const used = paid > 0 ? 100 * (1 - unused / paid) : 0;
-  const months = new Set();
-  for (const account of accounts) {
-    for (const month of summaryOf(account).months) months.add(monthKey(month.date));
+  const weekly = data.now - from > 45 * DAY;
+  // Weeks begin on a Monday, so the first one may be from just before the range.
+  if (weekly) from = addDays(from, -((new Date(from).getDay() + 6) % 7));
+  const list = [];
+  for (let at = from; at <= data.now;) {
+    const next = addDays(at, weekly ? 7 : 1);
+    const days = [];
+    for (let day = at; day < next; day = addDays(day, 1)) days.push(keyFormat.format(day));
+    list.push({ from: at, to: Math.min(next, data.now), days });
+    at = next;
   }
-
-  const grid = el('div', 'totals');
-  grid.append(
-    figure(money(paid), 'paid for the plans'),
-    figure(percentText(used), 'of them used'),
-    figure(money(unused), 'left on the table'),
-  );
-  host.append(grid);
-
-  const note = accounts.length === 0
-    ? 'No finished cycle yet. A plan window has to reset once before it can be counted.'
-    : `${accounts.length} subscription${accounts.length === 1 ? '' : 's'} over ${months.size} month${months.size === 1 ? '' : 's'}.`;
-  host.append(el('p', 'hint', note));
+  return { from, weekly, list };
 }
 
-function drawPrice(account) {
-  const form = el('form', 'price');
-  const input = el('input');
-  input.type = 'number';
-  input.min = '0';
-  input.step = '0.01';
-  input.value = account.monthly == null ? '' : String(account.monthly);
-  input.placeholder = '—';
-  input.setAttribute('aria-label', `Monthly price for ${account.displayName}`);
+const overlap = (a, b, c, d) => Math.max(0, Math.min(b, d) - Math.max(a, c));
 
-  const unit = el('span', null, '€/mo');
-  const save = el('button', 'link', 'Save');
-  save.type = 'submit';
+/** What an account used on some days: told, and guessed from its limit alone. */
+function spent(account, unit, days) {
+  const at = unit === 'money' ? 0 : 1;
+  let told = 0, guess = 0;
+  for (const day of days) {
+    const row = account.days[day];
+    if (row) { told += row[at]; guess += row[at + 2]; }
+  }
+  return { told, guess, all: told + guess };
+}
 
-  form.append(input, unit, save);
-  if (account.assumed) form.append(el('span', 'assumed', 'assumed'));
+// ---- Pieces ---------------------------------------------------------------------------
 
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    const typed = input.value.trim();
-    const monthly = typed === '' ? null : Number(typed);
-    if (monthly != null && !(monthly >= 0)) {
-      input.setCustomValidity('A price is a number, or empty for none.');
-      input.reportValidity();
-      return;
+function segments(name, options, value, onPick) {
+  const group = el('div', 'segments');
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', name);
+  for (const [option, text] of options) {
+    const item = el('button', null, text);
+    item.type = 'button';
+    item.dataset.key = `${name}|${option}`;
+    item.setAttribute('aria-pressed', String(option === value));
+    item.addEventListener('click', () => { onPick(option); render(); });
+    group.append(item);
+  }
+  return group;
+}
+
+let drawings = [];
+function chart(className, draw) {
+  const host = el('div', 'chart ' + className);
+  drawings.push(() => {
+    const width = Math.max(host.clientWidth, 60), height = Math.max(host.clientHeight, 40);
+    const root = svg('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img' });
+    const read = draw(root, width, height);
+    const tip = el('div', 'tip');
+    tip.hidden = true;
+    const show = event => {
+      const [x, ...content] = read(event.clientX - root.getBoundingClientRect().left) || [];
+      tip.hidden = x == null;
+      if (x == null) return;
+      tip.replaceChildren(...content);
+      tip.style.left = Math.min(Math.max(x - tip.offsetWidth / 2, 0), width - tip.offsetWidth) + 'px';
+    };
+    root.addEventListener('pointermove', show);
+    root.addEventListener('pointerdown', show);
+    root.addEventListener('pointerleave', () => { tip.hidden = true; });
+    host.replaceChildren(root, tip);
+  });
+  return host;
+}
+
+/** A round step that gives a chart two to four lines. */
+function step(max) {
+  const power = 10 ** Math.floor(Math.log10(max || 1));
+  return [0.2, 0.5, 1, 2].map(part => part * power).find(size => max / size <= 4.5) || 5 * power;
+}
+
+const show = (value, unit, currency) => (unit === 'money' ? money(value, currency) : tokens(value));
+
+/** Every bucket: how much went and by whom, and the hours at a limit. */
+function spendingChart(range, accounts) {
+  const { unit } = view;
+  const providers = [...new Set(accounts.map(account => account.provider))]
+    .map(provider => [provider, accounts.filter(account => account.provider === provider)]);
+  return chart('spending', (root, width, height) => {
+    const left = 46, top = 14, down = 26, foot = 22;
+    const base = height - foot - down;
+    const size = (width - left) / range.list.length;
+    const gap = size > 26 ? 6 : size > 9 ? 2 : 1;
+    const columns = range.list.map(bucket => ({
+      ...bucket,
+      parts: providers.map(([provider, own]) => {
+        const parts = own.map(account => spent(account, unit, bucket.days));
+        return { provider, told: sum(parts.map(part => part.told)), guess: sum(parts.map(part => part.guess)), all: sum(parts.map(part => part.all)) };
+      }).filter(part => part.all > 0),
+      stopped: stoppedFor(accounts, bucket.from, bucket.to),
+    }));
+    for (const column of columns) column.used = sum(column.parts.map(part => part.all));
+    const max = Math.max(...columns.map(column => column.used), 1e-9);
+    const y = value => value / max * (base - top);
+
+    const line = step(max);
+    for (let value = line; value <= max * 1.001; value += line) {
+      root.append(svg('line', { class: 'grid', x1: left, x2: width, y1: base - y(value), y2: base - y(value) }),
+        svg('text', { class: 'axis', x: left - 8, y: base - y(value) + 4, 'text-anchor': 'end' },
+          unit === 'money' ? (value >= 1000 ? `$${value / 1000}k` : `$${+value.toPrecision(2)}`) : value >= 1e9 ? value / 1e9 + 'B' : +(value / 1e6).toPrecision(2) + 'M'));
     }
 
-    save.disabled = true;
+    const longest = Math.max(...columns.map(column => column.stopped), HOUR);
+    columns.forEach((column, index) => {
+      const x = left + index * size + gap / 2, wide = Math.max(size - gap, 1.2);
+      let foot = base;
+      for (const { provider, told, guess } of column.parts) {
+        for (const [part, name] of [[told, 'spend'], [guess, 'guess']]) {
+          const tall = y(part);
+          if (tall < 0.4) continue;
+          root.append(svg('rect', { class: `${name} p-${provider}`, x, y: foot - tall, width: wide, height: Math.max(tall - (tall > 3 ? 1 : 0), 0.4) }));
+          foot -= tall;
+        }
+      }
+      if (column.stopped) {
+        root.append(svg('rect', { class: 'stopped', x, y: base + 4, width: wide, height: Math.max(2.5, column.stopped / longest * (down - 8)) }));
+      }
+    });
+    root.append(svg('line', { class: 'base', x1: left, x2: width, y1: base, y2: base }),
+      svg('text', { class: 'axis', x: left - 8, y: base + 16, 'text-anchor': 'end' }, 'Stops'));
+
+    const every = Math.ceil(66 / size);
+    for (let index = (columns.length - 1) % every; index < columns.length; index += every) {
+      const x = left + (index + 0.5) * size;
+      root.append(svg('text', { class: 'axis', x: Math.min(Math.max(x, left + 16), width - 20), y: height - 4, 'text-anchor': 'middle' }, dayFormat.format(columns[index].from)));
+    }
+    root.setAttribute('aria-label', `Used per ${range.weekly ? 'week' : 'day'}`);
+
+    return x => {
+      const index = Math.floor((x - left) / size), column = columns[index];
+      if (!column) return null;
+      const guessed = sum(column.parts.map(part => part.guess)) > column.used * 0.05 ? '~' : '';
+      const when = range.weekly ? `${dayFormat.format(column.from)} to ${dayFormat.format(column.to - 1)}` : fullFormat.format(column.from);
+      return [left + (index + 0.5) * size, el('b', null, when), ` ${guessed}${show(column.used, unit)}`
+        + (column.stopped ? `, ${hours(column.stopped)} stopped` : '')];
+    };
+  });
+}
+
+/** How long any account was at a limit, counted once when several were. */
+function stoppedFor(accounts, from, to) {
+  const spans = accounts.flatMap(account => account.stops)
+    // A month's limit that stays empty for days says nothing about a day.
+    .filter(([start, end]) => end - start < 2 * DAY && end > from && start < to)
+    .map(([start, end]) => [Math.max(start, from), Math.min(end, to)]).sort((a, b) => a[0] - b[0]);
+  let total = 0, until = 0;
+  for (const [start, end] of spans) {
+    total += Math.max(0, end - Math.max(start, until));
+    until = Math.max(until, end);
+  }
+  return total;
+}
+
+// The history can begin in the middle of a cycle; what went before counts as gone.
+const whole = period => Math.max(100, period.room);
+const percent = period => (1 - (period.room - period.used) / whole(period)) * 100;
+
+/** How many plain limits a cycle gave, when it was not one: "2×". */
+const times = period => (period.given >= 105 ? +(period.given / 100).toFixed(1) + '×' : '');
+
+/** One column a cycle, as tall as what it gave next to the others, filled as far as it went. */
+function cyclesChart(account, periods) {
+  const { unit } = view;
+  return chart('cycles p-' + account.provider, (root, width, height) => {
+    const foot = 20, top = 20, gap = 6, count = periods.length;
+    const wide = Math.min((width - gap * (count - 1)) / count, 92);
+    const base = height - foot;
+    const max = Math.max(...periods.map(period => period.given), 100);
+    periods.forEach((period, index) => {
+      const x = index * (wide + gap), tall = period.given / max * (base - top), used = percent(period) / 100 * tall;
+      root.append(svg('rect', { class: 'room' + (period.open ? ' open' : ''), x: x + 0.7, y: base - tall, width: Math.max(wide - 1.4, 1), height: tall }),
+        svg('rect', { class: 'spend', x, y: base - used, width: wide, height: used }));
+      if (wide > 30) root.append(svg('text', { class: 'axis now', x, y: base - tall - 6 }, Math.round(percent(period)) + '%'));
+      if (times(period) && wide > 60) root.append(svg('text', { class: 'axis', x: x + wide, y: base - tall - 6, 'text-anchor': 'end' }, times(period)));
+      const last = index === count - 1 && count > 1 && wide < 44;
+      if (index === 0 || index === count - 1 || wide > 60) {
+        root.append(svg('text', { class: 'axis', x: last ? x + wide : x, y: height - 4, 'text-anchor': last ? 'end' : 'start' }, dayFormat.format(period.start)));
+      }
+    });
+    root.setAttribute('aria-label', `${account.name}, percent of the limit used per cycle`);
+    return x => {
+      const index = Math.floor(x / (wide + gap)), period = periods[index];
+      if (!period) return null;
+      const guessed = period[unit + 'Guess'] > period[unit] * 0.05 ? '~' : '';
+      return [index * (wide + gap) + wide / 2, el('b', null, `${dayFormat.format(period.start)} to ${period.open ? 'now' : dayFormat.format(period.end)}`),
+        ` ${Math.round(percent(period))}%` + (times(period) && ' of ' + times(period)) + (period[unit] != null ? `, ${guessed}${show(period[unit], unit, account.currency)}` : '')];
+    };
+  });
+}
+
+// ---- One plan ----------------------------------------------------------------------------
+
+function priceField(account) {
+  const input = el('input');
+  input.inputMode = 'decimal';
+  input.value = account.monthly ?? '';
+  input.placeholder = '—';
+  input.dataset.key = 'price|' + account.key;
+  input.setAttribute('aria-label', `${account.name}, price a month`);
+  input.addEventListener('change', async () => {
+    const typed = input.value.trim().replace(',', '.');
+    const monthly = typed === '' ? null : Number(typed);
+    if (monthly != null && !(monthly >= 0)) { input.value = account.monthly ?? ''; return; }
     try {
       await api('PUT', `/plans/price/${encodeURIComponent(account.key)}`, { monthly });
       await load();
-    } catch (problem) {
-      $('status').textContent = problem.message;
-    } finally {
-      save.disabled = false;
-    }
+    } catch (problem) { failed(problem); }
   });
-
-  return form;
+  return el('label', 'price', input, el('span', null, '€ a month', account.listed && el('span', 'listed', ', list price')));
 }
 
-function drawSubscription(account) {
-  const card = el('div', 'card');
-  const summary = summaryOf(account);
+function numbers(account, range) {
+  const from = range.from, to = data.now, days = range.list.flatMap(bucket => bucket.days);
+  const list = el('dl', 'numbers');
+  const line = (name, picked, value, more) =>
+    list.append(el('div', picked ? 'picked' : null, el('dt', null, name), el('dd', null, el('b', null, value), more && ' ', more && el('span', null, more))));
 
-  const head = el('div', 'plan-head');
-  const mark = providerMark(account.provider);
-  if (mark) head.append(mark);
-  const name = el('span', 'name', account.displayName);
-  head.append(name);
-  if (account.plan) head.append(el('span', 'tier', account.plan));
-  head.append(drawPrice(account));
-  card.append(head);
-
-  const figures = el('div', 'plan-figures');
-  if (summary.paid == null) {
-    figures.append(el('span', 'muted', 'Set a price to see what it costs.'));
-  } else {
-    figures.append(
-      el('span', null, money(summary.paid) + ' paid'),
-      el('span', null, percentText(summary.used) + ' used'),
-      el('span', 'unused', money(summary.unused) + ' unused'),
-    );
+  for (const [unit, name] of UNITS) {
+    const used = spent(account, unit, days);
+    const told = account.periods.some(period => period[unit] != null) || used.all > 0;
+    line(name, unit === view.unit, told ? (used.guess > used.all * 0.05 ? '~' : '') + show(used.all, unit, account.currency) : '—');
   }
-  figures.append(el('span', 'muted', `${account.periods.length} cycle${account.periods.length === 1 ? '' : 's'}`));
-  card.append(figures);
 
-  if (account.periods.length > 0) card.append(bar(summary.used));
-  return card;
+  const first = Math.min(account.first ?? Infinity, ...Object.keys(account.days).slice(0, 1).map(day => new Date(day + 'T00:00').getTime()));
+  const months = overlap(first, account.active ? data.now : account.last ?? data.now, from, to) / MONTH;
+  const used = spent(account, 'money', days).all;
+  if (account.monthly > 0 && months > 0 && used > 0) line('Per euro', false, money(used / (account.monthly * months), account.currency));
+  if (account.full) {
+    line(account.full.month ? 'Full month' : 'Full week', false, '~' + money(account.full.money, account.currency),
+      account.full.tokens != null && '~' + tokens(account.full.tokens));
+    const by = [...account.full.models.map(modelName), ...(account.full.factor !== 1 ? [account.full.factor + '×'] : [])];
+    if (by.length) list.append(el('div', 'by', el('dt'), el('dd', null, el('span', null, by.join(', ')))));
+  }
+  if (!account.periods.some(period => period.money != null)) {
+    const seen = account.periods.filter(period => overlap(period.start, period.end, from, to) > 0);
+    if (seen.length) line('Limit', true, Math.round(sum(seen.map(period => percent(period) * whole(period))) / sum(seen.map(whole))) + '%', 'used');
+  }
+  return list;
 }
 
-function drawMonth(month, accounts) {
-  const block = el('div', 'month');
-  block.append(el('h3', null, MONTH_FORMAT.format(month.date)));
-
-  for (const { account, month: entry } of accounts) {
-    const row = el('div', 'month-row');
-
-    const head = el('div', 'head');
-    head.append(el('span', 'name', account.displayName));
-
-    const figures = el('div', 'figures');
-    if (entry.paid == null) {
-      figures.append(el('span', null, percentText(entry.used) + ' used'));
-    } else {
-      figures.append(
-        el('span', null, money(entry.paid) + ' paid'),
-        el('span', null, percentText(entry.used) + ' used'),
-        el('span', 'unused', money(entry.unused) + ' unused'),
-      );
-    }
-    if (entry.partial) figures.append(el('span', 'partial', 'partly watched'));
-    head.append(figures);
-    row.append(head);
-
-    row.append(bar(entry.used));
-    block.append(row);
-  }
-
-  return block;
+function planRow(account, range) {
+  const periods = account.periods.filter(period => (period.open ? data.now : period.end) > range.from);
+  const name = el('span', 'name', el('i', 'dot p-' + account.provider), providerMark(account.provider, 18), el('b', null, account.name),
+    account.plan && el('span', 'quiet', account.plan.replace(/^Google AI /, '')));
+  const who = el('div', 'plan-who', name, priceField(account),
+    !account.active && account.last && el('span', 'quiet', `${dayFormat.format(account.first)} to ${dayFormat.format(account.last)}`));
+  return el('li', 'plan', who, numbers(account, range), periods.length ? cyclesChart(account, periods) : el('span'));
 }
 
-function drawMonths(accounts) {
-  const host = $('months');
-  host.replaceChildren();
+// ---- The page -------------------------------------------------------------------------------
 
-  // Every month any account has a finished cycle in, newest first.
-  const months = new Map();
-  for (const account of accounts) {
-    for (const month of summaryOf(account).months) {
-      const key = monthKey(month.date);
-      if (!months.has(key)) months.set(key, { date: month.date, rows: [] });
-      months.get(key).rows.push({ account, month });
-    }
-  }
+function render() {
+  const host = $('app');
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
+  drawings = [];
 
-  if (months.size === 0) {
-    host.append(el('p', 'hint', 'Nothing to show yet.'));
+  const range = buckets(), { unit } = view;
+  const days = range.list.flatMap(bucket => bucket.days);
+  const accounts = data.accounts.filter(account => days.some(day => account.days[day])
+    || account.periods.some(period => overlap(period.start, period.open ? data.now : period.end, range.from, data.now) > 0))
+    // The running ones first, and of those the one most went through.
+    .map(account => ({ account, spent: spent(account, 'money', days).all }))
+    .sort((a, b) => b.account.active - a.account.active || b.spent - a.spent).map(pair => pair.account);
+  if (!accounts.length) {
+    host.replaceChildren(el('div', 'nothing', el('p', null, 'No history yet')));
+    if (data.accounts.length) host.append(el('div', 'switches', segments('Range', RANGES, view.range, picked => { view.range = picked; })));
     return;
   }
 
-  for (const [, month] of [...months.entries()].sort((a, b) => b[0] - a[0])) {
-    month.rows.sort((a, b) => (b.month.paid || 0) - (a.month.paid || 0));
-    host.append(drawMonth(month, month.rows));
+  const used = accounts.map(account => spent(account, unit, days));
+  const total = sum(used.map(part => part.all)), guess = sum(used.map(part => part.guess));
+  const head = el('div', 'spent-head',
+    el('dl', 'total', el('dt', null, 'Used'), el('dd', null, (guess > total * 0.05 ? '~' : '') + show(total, unit))),
+    el('div', 'switches',
+      segments('Unit', UNITS, unit, picked => { view.unit = picked; }),
+      segments('Range', RANGES, view.range, picked => { view.range = picked; })));
+
+  const providers = [...new Map(accounts.filter((account, index) => used[index].all > 0).map(account => [account.provider, account])).values()];
+  const key = el('div', 'key',
+    ...providers.map(account => el('span', null, el('i', 'dot p-' + account.provider), account.name.split(' · ')[0])),
+    guess > total * 0.01 && el('span', null, el('i', 'dot guessed'), 'Estimated'));
+
+  host.replaceChildren(
+    el('section', 'spent', head, spendingChart(range, accounts), key),
+    el('ul', 'plans', ...accounts.map(account => planRow(account, range))),
+    ...(data.machines.length ? [el('p', 'machines', data.machines.map(machine => `${machine.name} ${ago(machine.at)}`).join(', '))] : []));
+  for (const draw of drawings) draw();
+  if (focused) {
+    const again = [...host.querySelectorAll('[data-key]')].find(node => node.dataset.key === focused);
+    if (again) again.focus({ preventScroll: true });
   }
 }
 
-function draw(plans) {
-  const accounts = plans.accounts.filter(account => account.periods.length > 0 || account.monthly != null);
-  drawTotals(accounts);
-  drawMonths(accounts);
-
-  const subs = $('subs');
-  subs.replaceChildren();
-  for (const account of accounts) subs.append(drawSubscription(account));
+function failed(problem) {
+  if (problem instanceof Unauthorized) showGate(memoryToken ? problem.message : '');
+  else $('status').textContent = data ? 'Server unreachable' : problem.message;
 }
 
-// ---- Wiring ---------------------------------------------------------------
-
 async function load() {
-  const plans = await api('GET', '/plans');
-  $('app').hidden = false;
-  $('gate').hidden = true;
-  $('status').textContent = '';
-  draw(plans);
+  try {
+    data = await api('GET', '/spend?tz=' + encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone));
+    $('gate').hidden = true;
+    $('app').hidden = false;
+    $('status').textContent = '';
+    render();
+  } catch (problem) { failed(problem); }
 }
 
 function showGate(message) {
@@ -318,35 +433,19 @@ function showGate(message) {
   $('gate-token').focus();
 }
 
-$('gate').addEventListener('submit', async event => {
+$('gate').addEventListener('submit', event => {
   event.preventDefault();
-  const typed = $('gate-token').value.trim();
-  if (!typed) return;
-
-  setToken(typed);
-  try {
-    await load();
-  } catch (problem) {
-    setToken(null);
-    showGate(problem.message);
-  }
+  setToken($('gate-token').value.trim());
+  $('gate-token').value = '';
+  load();
 });
 
-$('forget').addEventListener('click', () => {
-  setToken(null);
-  showGate('');
-});
+let drawnWidth = 0;
+new ResizeObserver(() => {
+  const width = $('app').clientWidth;
+  if (!data || !width || width === drawnWidth) return;
+  drawnWidth = width;
+  for (const draw of drawings) draw();
+}).observe($('app'));
 
-(async () => {
-  if (!memoryToken) {
-    showGate('');
-    return;
-  }
-
-  try {
-    await load();
-  } catch (problem) {
-    if (problem instanceof Unauthorized) showGate(problem.message);
-    else $('status').textContent = problem.message;
-  }
-})();
+if (memoryToken) load(); else showGate('');

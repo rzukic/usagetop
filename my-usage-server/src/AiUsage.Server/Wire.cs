@@ -56,43 +56,73 @@ public static class Wire
     }
 
     /// <summary>
-    /// The plan history: every account with a plan window, what it costs a month,
-    /// and the cycles that have finished. A cycle is a start, an end and how much
-    /// of it went; the page does the adding up, so a month can be read either way.
+    /// Every plan with what went and what could have, per cycle and per day. Money
+    /// is at API prices in dollars unless the account has a currency of its own.
     /// </summary>
-    public static JsonObject Plans(IReadOnlyList<PlanAccount> accounts)
+    public static JsonObject Spend(
+        IReadOnlyList<SpendAccount> accounts,
+        IReadOnlyList<(string Machine, DateTimeOffset At)> machines,
+        DateTimeOffset now)
     {
+        static JsonNode? Round(double? value) => value is { } number ? Math.Round(number, 2) : null;
+        static JsonArray Spans(IEnumerable<(DateTimeOffset From, DateTimeOffset To)> spans) => new(spans
+            .Select(span => (JsonNode)new JsonArray(span.From.ToUnixTimeMilliseconds(), span.To.ToUnixTimeMilliseconds())).ToArray());
+
         var list = new JsonArray();
         foreach (var account in accounts)
         {
-            var periods = new JsonArray();
-            foreach (var period in account.Periods)
+            var days = new JsonObject();
+            foreach (var (day, spent) in account.Days.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
-                periods.Add(new JsonObject
-                {
-                    ["window"] = period.Window,
-                    ["start"] = Instant(period.Start),
-                    ["end"] = Instant(period.End),
-                    ["used"] = Math.Round(period.Used, 1),
-                    ["lowest"] = Math.Round(period.Lowest, 1),
-                    ["readings"] = period.Readings,
-                    ["complete"] = period.Complete,
-                });
+                days[day] = new JsonArray(Round(spent.Money), Math.Round(spent.Tokens), Round(spent.MoneyGuess), Math.Round(spent.TokensGuess));
             }
 
             list.Add(new JsonObject
             {
                 ["key"] = account.Key,
                 ["provider"] = account.Provider,
-                ["displayName"] = account.DisplayName,
+                ["name"] = account.Name,
                 ["plan"] = account.Plan,
+                ["active"] = account.Active,
                 ["monthly"] = account.Monthly,
-                ["assumed"] = account.Assumed,
-                ["periods"] = periods,
+                ["listed"] = account.Listed,
+                ["currency"] = account.Currency,
+                ["full"] = account.Full is { } full
+                    ? new JsonObject
+                    {
+                        ["money"] = Round(full.Money), ["tokens"] = Round(full.Tokens), ["month"] = full.Month,
+                        ["models"] = new JsonArray(full.Models.Select(model => (JsonNode)model).ToArray()), ["factor"] = full.Factor,
+                    }
+                    : null,
+                ["first"] = account.First?.ToUnixTimeMilliseconds(),
+                ["last"] = account.Last?.ToUnixTimeMilliseconds(),
+                ["periods"] = new JsonArray(account.Periods.Select(period => (JsonNode)new JsonObject
+                {
+                    ["start"] = period.Start.ToUnixTimeMilliseconds(),
+                    ["end"] = period.End.ToUnixTimeMilliseconds(),
+                    ["due"] = period.Due.ToUnixTimeMilliseconds(),
+                    ["open"] = period.Open,
+                    ["used"] = Round(period.Used),
+                    ["room"] = Round(period.Room),
+                    ["given"] = Round(period.Given),
+                    ["money"] = Round(period.Money),
+                    ["moneyGuess"] = Round(period.MoneyGuess),
+                    ["tokens"] = Round(period.Tokens),
+                    ["tokensGuess"] = Round(period.TokensGuess),
+                }).ToArray()),
+                ["days"] = days,
+                ["stops"] = Spans(account.Stops),
+                ["gaps"] = Spans(account.Gaps),
             });
         }
 
-        return new JsonObject { ["accounts"] = list };
+        return new JsonObject
+        {
+            ["now"] = now.ToUnixTimeMilliseconds(),
+            ["accounts"] = list,
+            ["machines"] = new JsonArray(machines
+                .Select(machine => (JsonNode)new JsonObject { ["name"] = machine.Machine, ["at"] = machine.At.ToUnixTimeMilliseconds() }).ToArray()),
+        };
     }
 
     public static JsonArray Series(IEnumerable<UsagePoint> points)

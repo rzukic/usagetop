@@ -48,9 +48,39 @@ a browser. It asks once for the token, then shows how many subscriptions are
 usable now, the average, and every subscription in one list, the one that needs
 attention first: amber runs out before it resets, red is empty. A click on one
 opens its limits with their charts and rates. The menu has the sign-ins (under
-**Accounts**) and the plan history. It is light or dark as the system is. The page
+**Accounts**) and the history. It is light or dark as the system is. The page
 itself is three static files built into the binary; it loads nothing from
 anywhere else, and everything it shows comes through the API below.
+
+### History
+
+What every plan was used for, in tokens and at API prices, how far each cycle of
+its limit went, and what one full limit is usually worth, for a week, a month, three months or everything there is. Providers
+mostly say only how many percent of a limit went; tokens come from two places:
+
+- **The provider itself.** ChatGPT tells the whole account's tokens per day, back
+  to when OpenAI began to count; the server reads them once an hour. Mistral tells
+  what its budget is worth in money.
+- **Your machines.** For Claude, Antigravity and Muse a small script sends daily
+  totals per provider and model, and nothing else: no prompts, no file, project or
+  session names. On each machine that runs coding agents, with Node 20 or newer:
+
+  ```
+  curl -O https://<your server>/report.mjs
+  node report.mjs setup https://<your server>
+  ```
+
+  It asks for the API token, sends what the logs still hold and then runs every
+  hour (launchd, a systemd user timer or the Task Scheduler). `node report.mjs
+  show` prints what it would send, `remove` ends it. It reads Claude Code's and
+  Codex's own logs, and T3 Code's totals where that is installed: Antigravity and
+  Muse come from there alone, as fresh as T3's usage page.
+
+One percent of a limit is worth the tokens that went divided by the percent they
+took, and a hundred of those is the limit: an estimate, which also moves with the
+models used. A day on which the limit fell and no machine reported work is filled
+in the same way and drawn paler, as estimated. Prices are LiteLLM's public list,
+fetched when a new model turns up. What a plan costs can be changed on the page.
 
 ### Accounts
 
@@ -277,11 +307,15 @@ Every `/api` call needs `Authorization: Bearer <token>`.
 
 | Call | Returns |
 |---|---|
-| `GET /` , `/app.js`, `/app.css` | The page (no token needed; it holds no data) |
+| `GET /` , `/plans`, `/app.js`, `/app.css` | The pages (no token needed; they hold no data) |
+| `GET /report.mjs` | The script a machine sends its token totals with |
 | `GET /healthz` | `ok` (no token needed) |
 | `GET /api/state?days=35&points=600` | Snapshot, combined series and every window's series |
 | `GET /api/state?since=<epoch ms>` | The same, with only the readings after that moment |
 | `GET /api/snapshot` | The latest snapshot alone |
+| `GET /api/spend?tz=Europe/Vienna` | Per account: what went and what could have, per cycle and per day, in money and tokens; when it was at a limit |
+| `PUT /api/work` | `{ "machine": "Mac", "days": [{ day, provider, model, input, cached, written, writtenLong, output, usd? }] }`, a machine's daily totals. A day sent again replaces the old one unless it is smaller |
+| `PUT /api/plans/price/{account}` | `{ "monthly": 100 }` sets what a plan costs; `null` goes back to the list price |
 | `POST /api/refresh` | Asks every provider now, returns the snapshot |
 | `GET /api/credentials` | Every account added: `key`, `provider`, `name`, `displayName`, `removable` (always true now), `configured`, `renews`; never the tokens |
 | `PUT /api/credentials/{account}` | `{ "token": … }`, or a whole session with `refreshToken`, `expiresAt`, `accountId`; also `kimiChina`, `mistralBudget`, `mistralSpent` |
@@ -336,13 +370,15 @@ src/AiUsage.Server/
   ServerOptions.cs  environment settings, the two secrets
   Poller.cs         the loop; the only thing that talks to a provider
   Schedule.cs       when each provider is asked next
-  Store.cs          SQLite: readings, combined level, last snapshot
+  Store.cs          SQLite: readings, combined level, last snapshot, tokens
+  Spend.cs          what went and what could have, from both
+  Prices.cs         API prices of the models
   Alerts.cs         what is worth a notification, and sending it
   SignIn.cs         sign-in for a machine with no browser
   Api.cs            the HTTP endpoints
   Wire.cs           the JSON the apps are sent, chart downsampling
   WebUi.cs          serves the page
-  Web/              the page: index.html, app.css, app.js
+  Web/              the pages: index.html, app.js; plans.html, plans.js; app.css; report.mjs
   Cli.cs            the commands above
 tests/AiUsage.Server.Tests/
 ```
