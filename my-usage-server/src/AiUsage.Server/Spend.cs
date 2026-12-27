@@ -457,7 +457,8 @@ public static partial class Spend
 
         var periods = track.Periods.Select(period =>
         {
-            var open = period.Due > now && period.End > now - Blind;
+            // One that was refilled early is over, however late it was due.
+            var open = period == track.Periods[^1] && period.Due > now && period.End > now - Blind;
             // What was gone before the first reading, what went since, and what was left, each at its own time.
             var before = Math.Max(0, 100 - period.Room) * Factor(track.Provider, period.Start);
             var gone = period.Drops.Sum(drop => drop.Used * Factor(track.Provider, drop.At));

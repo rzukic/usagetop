@@ -177,6 +177,19 @@ public class SpendTests
     }
 
     [Fact]
+    public void A_cycle_refilled_early_is_over()
+    {
+        using var temp = new TempStore();
+        using var store = temp.Open();
+        Read(store, 0, ("chatgpt", 100f, Reset));
+        Read(store, 60, ("chatgpt", 60f, Reset));
+        Read(store, 90, ("chatgpt", 100f, Reset.AddDays(1)));
+        Read(store, 120, ("chatgpt", 90f, Reset.AddDays(1)));
+
+        Assert.Equal([false, true], Assert.Single(Of(store, 121)).Periods.Select(period => period.Open));
+    }
+
+    [Fact]
     public void A_day_the_machines_saw_has_its_own_price()
     {
         using var temp = new TempStore();

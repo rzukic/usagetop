@@ -405,7 +405,7 @@ function numbers(account, range) {
   }
   // Where most were refilled early, how long one really lasts.
   const over = account.periods.filter(period => !period.open && overlap(period.start, period.end, from, to) > 0);
-  if (over.length > 2 && over.filter(period => early(account, period)).length >= over.length / 2) {
+  if (over.length > 2 && over.filter(period => early(account, period)).length > over.length / 2) {
     const lengths = over.map(period => period.end - period.start).sort((a, b) => a - b);
     line('Resets', false, 'every ~' + inDays(Math.max(1, Math.round(lengths[lengths.length >> 1] / DAY))));
   }
