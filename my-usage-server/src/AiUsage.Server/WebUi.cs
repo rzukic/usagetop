@@ -23,6 +23,7 @@ public static class WebUi
         ("/plans", "web/plans.html", "text/html; charset=utf-8"),
         ("/app.css", "web/app.css", "text/css; charset=utf-8"),
         ("/app.js", "web/app.js", "text/javascript; charset=utf-8"),
+        ("/page.js", "web/page.js", "text/javascript; charset=utf-8"),
         ("/marks.js", "web/marks.js", "text/javascript; charset=utf-8"),
         ("/plans.js", "web/plans.js", "text/javascript; charset=utf-8"),
         ("/favicon.svg", "web/favicon.svg", "image/svg+xml"),

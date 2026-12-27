@@ -48,7 +48,7 @@ a browser. It asks once for the token, then shows how many subscriptions are
 usable now, the average, and every subscription in one list, the one that needs
 attention first: amber runs out before it resets, red is empty. A click on one
 opens its limits with their charts and rates. The menu has the sign-ins (under
-**Accounts**) and the history. It is light or dark as the system is. The page
+**Accounts**) and the history. It is light or dark as the system is, or as picked in the menu. The page
 itself is three static files built into the binary; it loads nothing from
 anywhere else, and everything it shows comes through the API below.
 
@@ -372,7 +372,7 @@ src/AiUsage.Server/
   Api.cs            the HTTP endpoints
   Wire.cs           the JSON the apps are sent, chart downsampling
   WebUi.cs          serves the page
-  Web/              the pages: index.html, app.js; plans.html, plans.js; app.css
+  Web/              the pages: index.html, app.js; plans.html, plans.js; page.js; app.css
   Cli.cs            the commands above
 tests/AiUsage.Server.Tests/
 ```

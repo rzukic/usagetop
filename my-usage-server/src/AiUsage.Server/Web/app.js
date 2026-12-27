@@ -1002,6 +1002,16 @@ function burnSwitch() {
   }));
 }
 
+const THEMES = [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']];
+
+function themeSwitch() {
+  $('theme').replaceChildren(segments('Theme', THEMES, pageTheme.get(), theme => {
+    pageTheme.set(theme);
+    themeSwitch();
+    $('theme').querySelector('[aria-pressed="true"]').focus();
+  }));
+}
+
 async function load() {
   try {
     // The long view thinned for the charts, and the last week in full for burn rates.
@@ -1396,6 +1406,7 @@ function showApp() {
     $('app').hidden = false;
     $('tools').hidden = false;
     burnSwitch();
+    themeSwitch();
     loadCredentials();
     schedule();
   }

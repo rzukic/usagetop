@@ -149,7 +149,8 @@ function segments(name, options, value, onPick) {
   return group;
 }
 
-let drawings = [];
+let drawings = [], hiders = [];
+addEventListener('pointerdown', event => { for (const hide of hiders) hide(event); });
 function chart(className, draw) {
   const host = el('div', 'chart ' + className);
   drawings.push(() => {
@@ -158,16 +159,36 @@ function chart(className, draw) {
     const read = draw(root, width, height);
     const tip = el('div', 'tip');
     tip.hidden = true;
+    const marks = [...root.querySelectorAll('[data-column]')];
+    const hide = () => {
+      tip.hidden = true;
+      root.classList.remove('hovering', 'part');
+    };
     const show = event => {
-      const [x, ...content] = read(event.clientX - root.getBoundingClientRect().left) || [];
-      tip.hidden = x == null;
-      if (x == null) return;
+      const box = root.getBoundingClientRect();
+      const found = read(event.clientX - box.left, event.clientY - box.top);
+      if (!found) { hide(); return; }
+      const { column, part, from, to, content, list } = found;
+      for (const mark of marks) {
+        const near = Number(mark.dataset.column) === column;
+        mark.classList.toggle('near', near);
+        mark.classList.toggle('on', near && part != null && mark.dataset.part === part);
+      }
+      root.classList.add('hovering');
+      root.classList.toggle('part', part != null);
+      tip.classList.toggle('list', Boolean(list));
       tip.replaceChildren(...content);
-      tip.style.left = Math.min(Math.max(x - tip.offsetWidth / 2, 0), width - tip.offsetWidth) + 'px';
+      tip.hidden = false;
+      const wide = tip.offsetWidth;
+      // A list stands beside its column, on the side with room, and never on it.
+      const place = !list ? (from + to - wide) / 2 : to + 10 + wide <= width ? to + 10 : from - 10 - wide;
+      tip.style.left = Math.min(Math.max(place, 0), width - wide) + 'px';
     };
     root.addEventListener('pointermove', show);
     root.addEventListener('pointerdown', show);
-    root.addEventListener('pointerleave', () => { tip.hidden = true; });
+    // A finger leaves with every tap: what it showed stays until the next one elsewhere.
+    root.addEventListener('pointerleave', event => { if (event.pointerType === 'mouse') hide(); });
+    hiders.push(event => { if (!host.contains(event.target)) hide(); });
     host.replaceChildren(root, tip);
   });
   return host;
@@ -186,6 +207,7 @@ function spendingChart(range, accounts) {
   const { unit } = view;
   const providers = [...new Set(accounts.map(account => account.provider))]
     .map(provider => [provider, accounts.filter(account => account.provider === provider)]);
+  const names = new Map(accounts.map(account => [account.provider, account.name.split(' · ')[0]]));
   return chart('spending', (root, width, height) => {
     const left = 46, top = 14, down = 26, foot = 22;
     const base = height - foot - down;
@@ -218,12 +240,12 @@ function spendingChart(range, accounts) {
         for (const [part, name] of [[told, 'spend'], [guess, 'guess']]) {
           const tall = y(part);
           if (tall < 0.4) continue;
-          root.append(svg('rect', { class: `${name} p-${provider}`, x, y: foot - tall, width: wide, height: Math.max(tall - (tall > 3 ? 1 : 0), 0.4) }));
+          root.append(svg('rect', { class: `${name} p-${provider}`, 'data-column': index, 'data-part': provider, x, y: foot - tall, width: wide, height: Math.max(tall - (tall > 3 ? 1 : 0), 0.4) }));
           foot -= tall;
         }
       }
       if (column.stopped) {
-        root.append(svg('rect', { class: 'stopped', x, y: base + 4, width: wide, height: Math.max(2.5, column.stopped / longest * (down - 8)) }));
+        root.append(svg('rect', { class: 'stopped', 'data-column': index, 'data-part': 'stops', x, y: base + 4, width: wide, height: Math.max(2.5, column.stopped / longest * (down - 8)) }));
       }
     });
     root.append(svg('line', { class: 'base', x1: left, x2: width, y1: base, y2: base }),
@@ -236,13 +258,28 @@ function spendingChart(range, accounts) {
     }
     root.setAttribute('aria-label', `Used per ${range.weekly ? 'week' : 'day'}`);
 
-    return x => {
+    const about = (value, guess) => (guess > value * 0.05 ? '~' : '') + show(value, unit);
+    return (x, at) => {
       const index = Math.floor((x - left) / size), column = columns[index];
-      if (!column) return null;
-      const guessed = sum(column.parts.map(part => part.guess)) > column.used * 0.05 ? '~' : '';
+      if (!column || !(column.used || column.stopped)) return null;
+      // Which of the stacked parts is under the pointer, counted up from the line.
+      let part = at > base ? (column.stopped ? 'stops' : null) : null, foot = base;
+      for (const { provider, all } of at <= base ? column.parts : []) {
+        if (at <= foot && at > foot - y(all)) part = provider;
+        foot -= y(all);
+      }
+      const row = (key, tone, name, value) => {
+        const on = key === part ? 'on' : '';
+        return [el('i', `dot ${tone}`), el('span', on, name), el('span', 'value ' + on, value)];
+      };
       const when = range.weekly ? `${dayFormat.format(column.from)} to ${dayFormat.format(column.to - 1)}` : fullFormat.format(column.from);
-      return [left + (index + 0.5) * size, el('b', null, when), ` ${guessed}${show(column.used, unit)}`
-        + (column.stopped ? `, ${hours(column.stopped)} stopped` : '')];
+      return {
+        column: index, part, list: true, from: left + index * size, to: left + (index + 1) * size,
+        // In the order they are stacked, the top one first.
+        content: [el('span', 'when on', when), el('span', 'value all on', about(column.used, sum(column.parts.map(each => each.guess)))),
+          ...[...column.parts].reverse().flatMap(each => row(each.provider, 'p-' + each.provider, names.get(each.provider), about(each.all, each.guess))),
+          ...(column.stopped ? row('stops', 'stops', 'Stops', hours(column.stopped)) : [])],
+      };
     };
   });
 }
@@ -278,8 +315,8 @@ function cyclesChart(account, periods) {
     const max = Math.max(...periods.map(period => period.given), 100);
     periods.forEach((period, index) => {
       const x = index * (wide + gap), tall = period.given / max * (base - top), used = percent(period) / 100 * tall;
-      root.append(svg('rect', { class: 'room' + (period.open ? ' open' : ''), x: x + 0.7, y: base - tall, width: Math.max(wide - 1.4, 1), height: tall }),
-        svg('rect', { class: 'spend', x, y: base - used, width: wide, height: used }));
+      root.append(svg('rect', { class: 'room' + (period.open ? ' open' : ''), 'data-column': index, x: x + 0.7, y: base - tall, width: Math.max(wide - 1.4, 1), height: tall }),
+        svg('rect', { class: 'spend', 'data-column': index, x, y: base - used, width: wide, height: used }));
       if (wide > 30) root.append(svg('text', { class: 'axis now', x, y: base - tall - 6 }, Math.round(percent(period)) + '%'));
       if (times(period) && wide > 60) root.append(svg('text', { class: 'axis', x: x + wide, y: base - tall - 6, 'text-anchor': 'end' }, times(period)));
       const last = index === count - 1 && count > 1 && wide < 44;
@@ -292,8 +329,8 @@ function cyclesChart(account, periods) {
       const index = Math.floor(x / (wide + gap)), period = periods[index];
       if (!period) return null;
       const guessed = period[unit + 'Guess'] > period[unit] * 0.05 ? '~' : '';
-      return [index * (wide + gap) + wide / 2, el('b', null, `${dayFormat.format(period.start)} to ${period.open ? 'now' : dayFormat.format(period.end)}`),
-        ` ${Math.round(percent(period))}%` + (times(period) && ' of ' + times(period)) + (period[unit] != null ? `, ${guessed}${show(period[unit], unit)}` : '')];
+      return { column: index, from: index * (wide + gap), to: index * (wide + gap) + wide, content: [el('b', null, `${dayFormat.format(period.start)} to ${period.open ? 'now' : dayFormat.format(period.end)}`),
+        ` ${Math.round(percent(period))}%` + (times(period) && ' of ' + times(period)) + (period[unit] != null ? `, ${guessed}${show(period[unit], unit)}` : '')] };
     };
   });
 }
@@ -382,6 +419,7 @@ function render() {
   const host = $('app');
   const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
   drawings = [];
+  hiders = [];
 
   const range = buckets(), { unit } = view;
   const days = range.list.flatMap(bucket => bucket.days);
