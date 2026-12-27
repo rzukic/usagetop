@@ -238,6 +238,43 @@ public class SpendTests
     }
 
     [Fact]
+    public void Tokens_beside_a_budget_do_not_add_money()
+    {
+        using var temp = new TempStore();
+        using var store = temp.Open();
+        void At(double minute, float left) => store.Record(
+            Make.Snapshot(Clock.Minutes(minute), Make.Ok(ProviderId.Mistral, new UsageWindow("Vibe", left, Reset, Budget: 30, Currency: "USD"))), ["mistral"]);
+        At(0, 100f);
+        At(60, 60f);
+        store.RecordWork("account:mistral", [Work(60, 8_000_000, 11, "mistral")], Clock.T0, told: true);
+
+        var account = Assert.Single(Of(store, 61));
+        Assert.Equal((12, 8_000_000), (account.Days[Day(60)].Money, account.Days[Day(60)].Tokens));
+        Assert.Equal((12, 8_000_000), (account.Periods[0].Money!.Value, account.Periods[0].Tokens!.Value));
+        Assert.Equal((30, 20_000_000), (account.Full!.Money, account.Full.Tokens!.Value));
+        Assert.Empty(store.Machines());
+    }
+
+    [Fact]
+    public void Without_any_logs_left_the_last_weeks_of_them_say_what_a_percent_is_worth()
+    {
+        using var temp = new TempStore();
+        using var store = temp.Open();
+        const double day = 24 * 60;
+        var due = Clock.Minutes(60 * day);
+        Read(store, 0, ("claude", 100f, due));
+        var rows = new List<WorkRow>();
+        for (var i = 0; i < 4; i++) { Read(store, i * day + 60, ("claude", 95f - 5 * i, due)); rows.Add(Work(i * day + 60, 1_000_000, 5)); }
+        for (var i = 0; i < 4; i++) { Read(store, (30 + i) * day + 60, ("claude", 75f - 5 * i, due)); rows.Add(Work((30 + i) * day + 60, 1_000_000, 10) with { Model = "new" }); }
+        store.RecordWork("Mac", rows, Clock.T0);
+        Read(store, 40 * day, ("claude", 50f, due));
+
+        var account = Assert.Single(Of(store, 40 * day + 1));
+        Assert.Equal(20, account.Days[Day(40 * day)].MoneyGuess, 0.01); // 10% at 2 a percent, the newer model's
+        Assert.Equal(200, account.Full!.Money, 0.01);
+    }
+
+    [Fact]
     public void Rates_are_turned_from_the_euro_to_the_dollar()
     {
         var rates = Prices.ParseRates("<E xmlns='x'><Cube><Cube time='2026-12-24'><Cube currency='USD' rate='1.2'/><Cube currency='GBP' rate='0.8'/></Cube></Cube></E>");

@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using AiUsage.Auth;
 using AiUsage.Data;
+using AiUsage.Providers;
 
 namespace AiUsage.Server;
 
@@ -25,7 +26,8 @@ public static class Api
         string? AccountId,
         bool? KimiChina = null,
         double? MistralBudget = null,
-        double? MistralSpent = null);
+        double? MistralSpent = null,
+        string? MistralWeb = null);
 
     public sealed record PasteBody(string? Input);
 
@@ -134,8 +136,8 @@ public static class Api
 
         // Every account and whether it has something stored. Never the tokens
         // themselves: nothing a client does needs them back.
-        api.MapGet("/credentials", (Credentials credentials) => Results.Json(
-            credentials.Accounts().Select(account => Describe(account, credentials)).ToList()));
+        api.MapGet("/credentials", (Credentials credentials, Poller poller) => Results.Json(
+            credentials.Accounts().Select(account => Describe(account, credentials, poller)).ToList()));
 
         // What every plan was used for against what it would have allowed. Days
         // are cut in the time zone of whoever asks.
@@ -175,6 +177,19 @@ public static class Api
         api.MapPut("/credentials/{key}", (string key, CredentialBody body, Credentials credentials, Poller poller) =>
         {
             if (Find(key, credentials) is not { } account) return Unknown(key);
+            if (account.Provider == ProviderId.Mistral && body.MistralWeb is { } web)
+            {
+                // Beside the key, never instead of it. Empty takes it away.
+                if (web.Trim().Length > 0 && MistralProvider.SessionCookie(web) == null)
+                {
+                    return Results.Json(new { error = "No ory_session cookie in that" }, statusCode: 400);
+                }
+
+                credentials.For(account.Slot).SetMistralWeb(MistralProvider.SessionCookie(web));
+                poller.ForgetTokens(account.Key);
+                poller.Hurry(account.Key);
+                if (string.IsNullOrWhiteSpace(body.Token)) return Results.NoContent();
+            }
             if (string.IsNullOrWhiteSpace(body.Token)) return Results.Json(new { error = "token is required" }, statusCode: 400);
 
             var id = account.Provider;
@@ -218,7 +233,7 @@ public static class Api
 
             var account = credentials.AddAccount(info.Id, body.Name);
             poller.Hurry(account.Key);
-            return Results.Json(Describe(account, credentials), statusCode: 201);
+            return Results.Json(Describe(account, credentials, poller), statusCode: 201);
         });
 
         api.MapPatch("/accounts/{key}", (string key, AccountBody body, Credentials credentials, Poller poller) =>
@@ -228,7 +243,7 @@ public static class Api
 
             // The name travels with the reading, so the next one carries it.
             poller.Hurry(account.Key);
-            return Results.Json(Describe(credentials.FindAccount(account.Key)!, credentials));
+            return Results.Json(Describe(credentials.FindAccount(account.Key)!, credentials, poller));
         });
 
         // Any account can go, the first of a provider too: it leaves the list, and
@@ -287,7 +302,7 @@ public static class Api
     }
 
     /// <summary>What a client is told about an account: never a token.</summary>
-    private static object Describe(Account account, Credentials credentials)
+    private static object Describe(Account account, Credentials credentials, Poller poller)
     {
         var view = credentials.For(account.Slot);
         return new
@@ -299,6 +314,9 @@ public static class Api
             removable = true,
             configured = view.Token(account.Provider) != null,
             renews = view.IsSignedIn(account.Provider),
+            // Only Mistral has one: its website's session, which its tokens come from.
+            web = account.Provider != ProviderId.Mistral ? null
+                : view.MistralWeb() == null ? "none" : poller.WebWorks(account.Key) == false ? "ended" : "stored",
         };
     }
 

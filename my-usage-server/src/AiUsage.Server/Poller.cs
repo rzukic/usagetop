@@ -175,6 +175,53 @@ public sealed class Poller(
 
     private readonly Dictionary<string, DateTimeOffset> _tokensAsked = new(StringComparer.Ordinal);
 
+    private readonly HashSet<string> _webRead = new(StringComparer.Ordinal);
+
+    /// <summary>Whether the last try with a Mistral website session worked; null before the first.</summary>
+    public bool? WebWorks(string account) => _webWorks.TryGetValue(account, out var works) ? works : null;
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _webWorks = new(StringComparer.Ordinal);
+
+    /// <summary>Asks for the tokens again at the next reading, not within the hour.</summary>
+    public void ForgetTokens(string account)
+    {
+        lock (_webRead) _webRead.Remove(account);
+        _webWorks.TryRemove(account, out _);
+        _askAgain[account] = true;
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _askAgain = new(StringComparer.Ordinal);
+
+    /// <summary>Mistral's tokens per day and model, off its website: half a year at first, then the month going on.</summary>
+    private async Task ReadMistralAsync(ProviderUsage usage, CancellationToken cancellation)
+    {
+        var view = credentials.For(usage.Slot);
+        if (view.MistralWeb() == null) return;
+
+        bool first;
+        lock (_webRead) first = !_webRead.Contains(usage.AccountKey);
+        var now = DateTimeOffset.UtcNow;
+        // The month before once more in the first days: its last day may have come in late.
+        var months = first ? 6 : now.Day <= 2 ? 2 : 1;
+        for (var back = 0; back < months; back++)
+        {
+            var month = now.AddDays(1 - now.Day).AddMonths(-back);
+            var read = await MistralProvider.MonthAsync(view, month.Year, month.Month, cancellation);
+            if (back == 0) _webWorks[usage.AccountKey] = read != null;
+            if (read == null)
+            {
+                logger.LogInformation("{Account}: Mistral's website did not say how many tokens it used", usage.AccountKey);
+                return;
+            }
+
+            var rate = store.Rate(read.Currency);
+            store.RecordWork("account:" + usage.AccountKey, read.Work.Select(work => new WorkRow(
+                work.Day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), "mistral", work.Model,
+                work.Input, work.Cached, 0, 0, work.Output, work.Money > 0 ? work.Money * rate : null)).ToList(), now, told: true);
+        }
+        lock (_webRead) _webRead.Add(usage.AccountKey);
+    }
+
     /// <summary>
     /// The tokens ChatGPT counted for the account, once an hour, right after a
     /// reading that worked: the token is fresh then and nobody else holds it.
@@ -183,10 +230,15 @@ public sealed class Poller(
     {
         foreach (var usage in fetched.Usages)
         {
-            if (usage is not { Id: ProviderId.ChatGpt, State: UsageState.Ok, Stale: false }) continue;
+            if (usage is not { Id: ProviderId.ChatGpt or ProviderId.Mistral, State: UsageState.Ok, Stale: false }) continue;
             var now = DateTimeOffset.UtcNow;
-            if (_tokensAsked.TryGetValue(usage.AccountKey, out var last) && now - last < TokensEvery) continue;
+            if (!_askAgain.TryRemove(usage.AccountKey, out _) && _tokensAsked.TryGetValue(usage.AccountKey, out var last) && now - last < TokensEvery) continue;
             _tokensAsked[usage.AccountKey] = now;
+            if (usage.Id == ProviderId.Mistral)
+            {
+                await ReadMistralAsync(usage, cancellation);
+                continue;
+            }
 
             var days = await ChatGptProvider.DailyTokensAsync(credentials.For(usage.Slot), cancellation);
             if (days is { Count: > 0 }) store.RecordAccountTokens(usage.AccountKey, days);

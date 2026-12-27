@@ -75,19 +75,12 @@ function tokens(value) {
 
 /** "claude-opus-5-6" as "Opus 5.6", "gpt-6.3-astra" as "GPT 6.3 Astra". */
 function modelName(id) {
-  return id.replace(/^claude-/, '').replace(/-\d{8}$/, '').replace(/(\d)-(?=\d)/g, '$1.').split('-')
+  return id.replace(/^claude-/, '').replace(/-(\d{8}|\d{4}|a)$/, '').replace(/(\d)-(?=\d)/g, '$1.').split('-')
     .map(word => (word === 'gpt' ? 'GPT' : word.charAt(0).toUpperCase() + word.slice(1))).join(' ');
 }
 
 function hours(ms) {
   return ms < 1.5 * HOUR ? Math.round(ms / 60_000) + ' min' : Math.round(ms / HOUR) + ' h';
-}
-
-function ago(time) {
-  const minutes = Math.floor((Date.now() - time) / 60_000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return minutes + 'm ago';
-  return minutes < 2880 ? Math.floor(minutes / 60) + 'h ago' : Math.floor(minutes / 1440) + 'd ago';
 }
 
 // ---- The range ---------------------------------------------------------------------
@@ -399,8 +392,7 @@ function render() {
 
   host.replaceChildren(
     el('section', 'spent', head, spendingChart(range, accounts), key),
-    el('ul', 'plans', ...accounts.map(account => planRow(account, range))),
-    ...(data.machines.length ? [el('p', 'machines', data.machines.map(machine => `${machine.name} ${ago(machine.at)}`).join(', '))] : []));
+    el('ul', 'plans', ...accounts.map(account => planRow(account, range))));
   for (const draw of drawings) draw();
   if (focused) {
     const again = [...host.querySelectorAll('[data-key]')].find(node => node.dataset.key === focused);

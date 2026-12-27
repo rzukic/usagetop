@@ -15,7 +15,13 @@ namespace AiUsage.Providers;
 ///
 /// Undocumented but first-party, so no browser session or console scraping is
 /// involved. Both return 401 without a key, which is how we know they exist.
+/// Tokens are the exception: only the website's own usage page is told those.
 /// </summary>
+/// <summary>What the Vibe plan took of one model on one day, at Mistral's own prices.</summary>
+public sealed record MistralWork(DateOnly Day, string Model, long Input, long Cached, long Output, double Money);
+
+public sealed record MistralMonth(string Currency, IReadOnlyList<MistralWork> Work);
+
 public sealed class MistralProvider : IUsageProvider
 {
     public ProviderId Id => ProviderId.Mistral;
@@ -109,6 +115,96 @@ public sealed class MistralProvider : IUsageProvider
             countsTowardCombined,
             cap > 0.0 ? cap : null,
             currency);
+    }
+
+    // Its own client: a session must not follow a redirect to another host, nor mix with other cookies.
+    private static readonly HttpClient Web = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = System.Net.DecompressionMethods.All,
+    }) { Timeout = TimeSpan.FromSeconds(30) };
+
+    /// <summary>
+    /// A month as the website's own usage page gets it. Null without a session or
+    /// when the site no longer takes it: it answers with its sign-in page then.
+    /// </summary>
+    public static async Task<MistralMonth?> MonthAsync(Credentials credentials, int year, int month, CancellationToken cancellation = default)
+    {
+        if (SessionCookie(credentials.MistralWeb()) is not { } cookie) return null;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://admin.mistral.ai/api/billing/v2/usage?month={month}&year={year}");
+            request.Headers.TryAddWithoutValidation("Cookie", cookie);
+            request.Headers.TryAddWithoutValidation("Accept", "*/*");
+            request.Headers.TryAddWithoutValidation("Referer", "https://admin.mistral.ai/organization/usage");
+            request.Headers.TryAddWithoutValidation("User-Agent", "ai-usage/1.0");
+            using var response = await Web.SendAsync(request, cancellation);
+            return (int)response.StatusCode == 200 ? ParseMonth(await response.Content.ReadAsStringAsync(cancellation)) : null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellation.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The session out of whatever was pasted: "ory_session_x=y", or a whole Cookie header.</summary>
+    public static string? SessionCookie(string? pasted)
+    {
+        var parts = (pasted ?? "").Split([';', '\n', '\r'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(part => part.StartsWith("Cookie:", StringComparison.OrdinalIgnoreCase) ? part[7..].Trim() : part)
+            .Where(part => part.StartsWith("ory_session_", StringComparison.Ordinal) && part.Contains('=')).ToList();
+        return parts.Count > 0 ? string.Join("; ", parts) : null;
+    }
+
+    /// <summary>Only what the Vibe plan paid for: the API's credit and the chat are budgets of their own.</summary>
+    internal static MistralMonth? ParseMonth(string body)
+    {
+        using var document = Parse(body);
+        if (document == null || Text(document.RootElement, "currency") is not { Length: > 0 } currency) return null;
+        var root = document.RootElement;
+
+        static string Named(JsonElement json, params string[] names) => string.Join('|', names.Select(name => Text(json, name) ?? ""));
+        var exact = new Dictionary<string, double>();
+        if (Array(root, "prices") is { } prices)
+        {
+            foreach (var price in prices.EnumerateArray())
+            {
+                if (double.TryParse(Text(price, "price"), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value))
+                {
+                    exact[Named(price, "event_type", "billing_metric", "billing_group", "api_zone", "service_tier")] = value;
+                }
+            }
+        }
+
+        var days = new Dictionary<(DateOnly, string), (long Input, long Cached, long Output, double Money)>();
+        if (Object(root, "vibe_code") is { } vibe && Object(vibe, "completion") is { } completion && Object(completion, "models") is { } models)
+        {
+            foreach (var model in models.EnumerateObject())
+            {
+                foreach (var group in new[] { "input", "cached", "output" })
+                {
+                    if (Array(model.Value, group) is not { } entries) continue;
+                    foreach (var entry in entries.EnumerateArray())
+                    {
+                        if (Text(entry, "timestamp") is not { Length: >= 10 } at
+                            || !DateOnly.TryParseExact(at[..10], "yyyy-MM-dd", out var day)) continue;
+                        var tokens = Math.Max(0, Integer(entry, "value"));
+                        var name = Text(entry, "billing_metric") is { Length: > 0 } metric ? metric : model.Name.Split("::")[^1];
+                        var sum = days.GetValueOrDefault((day, name));
+                        var money = sum.Money + tokens * exact.GetValueOrDefault(Named(entry, "event_type", "billing_metric", "billing_group", "api_zone", "service_tier"));
+                        days[(day, name)] = group switch
+                        {
+                            "input" => (sum.Input + tokens, sum.Cached, sum.Output, money),
+                            "cached" => (sum.Input, sum.Cached + tokens, sum.Output, money),
+                            _ => (sum.Input, sum.Cached, sum.Output + tokens, money),
+                        };
+                    }
+                }
+            }
+        }
+
+        return new MistralMonth(currency, days
+            .Select(pair => new MistralWork(pair.Key.Item1, pair.Key.Item2, pair.Value.Input, pair.Value.Cached, pair.Value.Output, pair.Value.Money))
+            .Where(work => work.Input + work.Cached + work.Output > 0).ToList());
     }
 
     private static async Task<string?> PlanNameAsync(

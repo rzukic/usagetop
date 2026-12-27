@@ -1053,7 +1053,9 @@ function accountTile(account) {
   rename.type = 'button';
   const remove = el('button', 'link', 'Remove');
   remove.type = 'button';
-  manage.append(rename, out, remove);
+  const web = el('button', 'link');
+  web.type = 'button';
+  manage.append(rename, web, out, remove);
 
   const step = el('div', 'step');
   step.hidden = true;
@@ -1061,7 +1063,7 @@ function accountTile(account) {
   problem.setAttribute('role', 'alert');
   card.append(head, manage, step, problem);
 
-  const nodes = { card, title, status, act, out, remove, step, problem, poll: null, account };
+  const nodes = { card, title, status, act, web, out, remove, step, problem, poll: null, account };
 
   act.addEventListener('click', () =>
     kindOf(nodes.account.provider) === 'key' ? askKey(nodes) : startSignin(nodes));
@@ -1074,6 +1076,7 @@ function accountTile(account) {
   });
 
   rename.addEventListener('click', () => askName(nodes));
+  web.addEventListener('click', () => askWeb(nodes));
 
   remove.addEventListener('click', async () => {
     if (!confirm(`Remove ${nodes.account.displayName}?`)) return;
@@ -1100,6 +1103,8 @@ function updateTile(nodes, account) {
     ? (account.configured ? 'Replace key' : 'Set key')
     : (account.configured ? 'Sign in again' : 'Sign in');
   nodes.remove.hidden = !account.removable;
+  nodes.web.hidden = !account.web || !account.configured;
+  nodes.web.textContent = account.web === 'none' ? 'Website login' : account.web === 'ended' ? 'Website login ended' : 'Replace website login';
 }
 
 /** The last tile: an account of any provider, the first or another, e.g. a second Claude subscription. */
@@ -1243,6 +1248,20 @@ function askName(nodes) {
       await afterChange();
     }
   }, nodes.account.name || ''));
+  nodes.step.querySelector('input').focus();
+}
+
+/** Mistral tells its tokens to its website only, so that session is kept beside the key. */
+function askWeb(nodes) {
+  closeStep(nodes);
+  nodes.step.hidden = false;
+  nodes.step.append(pasteRow('ory_session cookie, admin.mistral.ai', 'Save', true, async value => {
+    const done = await attempt(nodes, () => api('PUT', '/credentials/' + nodes.account.key, { mistralWeb: value }).then(() => true));
+    if (done) {
+      closeStep(nodes);
+      await afterChange();
+    }
+  }));
   nodes.step.querySelector('input').focus();
 }
 

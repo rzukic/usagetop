@@ -141,7 +141,8 @@ public static partial class Spend
             var worth = WorthOf(group.ToList());
             var models = ModelsOf(store, group.Key);
             foreach (var track in group) result.Add(AccountOf(store, track, worth, 
-                worth is { } all ? (from, to) => MixOf(track, group.ToList(), all, models, from, to) : null, usages, windows[track.Key], now, zone, DayOf));
+                worth is { } all ? (from, to) => MixOf(track, group.ToList(), all, models, from, to) : null,
+                models.Keys.Where(day => models[day].Values.Sum() > 1).Max(StringComparer.Ordinal), usages, windows[track.Key], now, zone, DayOf));
         }
 
         return result
@@ -258,7 +259,9 @@ public static partial class Spend
                 var (money, tokens) = days.Aggregate((0.0, 0.0), (sum, day) => (sum.Item1 + day.Value.Money, sum.Item2 + day.Value.Tokens));
                 return tokens >= 2e7 && money > 0 ? money / tokens : null;
             }
-            var usual = Rate(own);
+            // The usual price is the latest known: with the logs gone, that of their last weeks.
+            var last = own.Count > 0 ? own.Max(day => day.Day.DayNumber) : 0;
+            var usual = Rate(own.Where(day => last - day.Day.DayNumber <= 14)) ?? Rate(own);
             foreach (var row in counted[track.Key])
             {
                 var day = Date(row.Day);
@@ -356,7 +359,7 @@ public static partial class Spend
     // ---- One account ------------------------------------------------------------
 
     private static SpendAccount AccountOf(
-        Store store, Track track, Worth? worth, Func<string, string, (Worth Worth, IReadOnlyList<string> Models)>? mix, IReadOnlyDictionary<string, ProviderUsage> usages,
+        Store store, Track track, Worth? worth, Func<string, string, (Worth Worth, IReadOnlyList<string> Models)>? mix, string? logged, IReadOnlyDictionary<string, ProviderUsage> usages,
         IEnumerable<string> labels, DateTimeOffset now, TimeZoneInfo zone, Func<DateTimeOffset, string> dayOf)
     {
         usages.TryGetValue(track.Key, out var usage);
@@ -371,6 +374,10 @@ public static partial class Spend
         // The provider's day may end later than this one, and its count comes in behind that.
         var settled = dayOf(now.AddHours(-6));
 
+        // Once nothing is reported any more, the last weeks that were say best what a percent is worth.
+        var since = logged == null || mix == null ? worth
+            : mix(Date(logged).AddDays(-14).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), logged).Worth;
+
         var days = new Dictionary<string, SpendDay>();
         foreach (var day in track.Logged.Keys.Union(track.UsedOn.Keys))
         {
@@ -382,8 +389,9 @@ public static partial class Spend
                 && got.Tokens / used < (track.Whole ? known.Tokens : known.Least) * Factor(track.Provider, day))
             {
                 var factor = Factor(track.Provider, day);
-                money = Math.Max(0, used * known.Money * factor - got.Money);
-                tokens = Math.Max(0, used * known.Tokens * factor - got.Tokens);
+                var percent = !track.Whole && string.CompareOrdinal(day, logged) > 0 ? since!.Value : known;
+                money = Math.Max(0, used * percent.Money * factor - got.Money);
+                tokens = Math.Max(0, used * percent.Tokens * factor - got.Tokens);
             }
             if (got.Tokens > 0 || tokens > 0) days[day] = new SpendDay(got.Money, got.Tokens, money, tokens);
         }
@@ -392,12 +400,18 @@ public static partial class Spend
         double BudgetOf(Period period) => budgets.MinBy(budget => (budget.ResetAt - period.Due).Duration()).Amount;
         if (budgets.Count > 0)
         {
+            // The budget is the money; what was reported beside it only adds the tokens.
+            var first = track.Readings.Count > 0 ? dayOf(track.Readings[0].At) : "";
+            foreach (var (day, spent) in days.Where(day => string.CompareOrdinal(day.Key, first) >= 0).ToList())
+            {
+                days[day] = spent with { Money = 0, MoneyGuess = 0 };
+            }
             foreach (var period in track.Periods)
             {
                 foreach (var part in period.Drops.GroupBy(drop => dayOf(drop.At)))
                 {
-                    var before = days.GetValueOrDefault(part.Key)?.Money ?? 0;
-                    days[part.Key] = new SpendDay(before + BudgetOf(period) * part.Sum(drop => drop.Used) / 100, 0, 0, 0);
+                    var before = days.GetValueOrDefault(part.Key) ?? new SpendDay(0, 0, 0, 0);
+                    days[part.Key] = before with { Money = before.Money + BudgetOf(period) * part.Sum(drop => drop.Used) / 100 };
                 }
             }
         }
@@ -409,7 +423,7 @@ public static partial class Spend
             var given = Math.Max(0, 100 - period.Room) * Factor(track.Provider, period.Start)
                 + period.Drops.Sum(drop => drop.Used * Factor(track.Provider, drop.At))
                 + period.Left * Factor(track.Provider, period.End);
-            if (budgets.Count > 0 || worth is null)
+            if (worth is null)
             {
                 return new SpendPeriod(period.Start, period.End, period.Due, open, period.Used, period.Room, given,
                     budgets.Count > 0 ? BudgetOf(period) * period.Used / 100 : null, 0, null, 0);
@@ -428,19 +442,20 @@ public static partial class Spend
                 }
             }
             return new SpendPeriod(period.Start, period.End, period.Due, open, period.Used, period.Room, given,
-                money + moneyGuess, moneyGuess, tokens + tokensGuess, tokensGuess);
+                budgets.Count > 0 ? BudgetOf(period) * period.Used / 100 : money + moneyGuess, moneyGuess, tokens + tokensGuess, tokensGuess);
         }).ToList();
 
         SpendLimit? limit = null;
         var month = track.Periods.Any(period => period.Due - period.Start > TimeSpan.FromDays(10));
-        if (budgets.Count > 0) limit = new SpendLimit(budgets[^1].Amount, null, month, [], 1);
-        else if (mix != null && track.Readings.Count > 0)
+        if (mix != null && track.Readings.Count > 0)
         {
-            var end = track.Readings[^1].At;
-            var ((money, tokens, _), names) = mix(dayOf(end.AddDays(-14)), dayOf(end));
-            var factor = Factor(track.Provider, end);
+            var end = dayOf(track.Readings[^1].At);
+            var to = logged != null && string.CompareOrdinal(logged, end) < 0 ? logged : end;
+            var ((money, tokens, _), names) = mix(Date(to).AddDays(-14).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), to);
+            var factor = Factor(track.Provider, track.Readings[^1].At);
             limit = new SpendLimit(money * 100 * factor, tokens * 100 * factor, month, names, factor);
         }
+        if (budgets.Count > 0) limit = new SpendLimit(budgets[^1].Amount, limit?.Tokens, month, limit?.Models ?? [], 1);
 
         var fresh = track.Readings.Where(reading => !reading.Stale).ToList();
         var gaps = new List<(DateTimeOffset, DateTimeOffset)>();

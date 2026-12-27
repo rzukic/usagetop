@@ -410,7 +410,8 @@ public sealed class Store : IDisposable
     /// only when it is larger: the agents delete their old logs, so a day read
     /// again later may have lost part of itself, but it never truly shrinks.
     /// </summary>
-    public int RecordWork(string machine, IReadOnlyList<WorkRow> rows, DateTimeOffset now)
+    /// <param name="told">By the provider itself, so there is no machine to list.</param>
+    public int RecordWork(string machine, IReadOnlyList<WorkRow> rows, DateTimeOffset now, bool told = false)
     {
         lock (_gate)
         {
@@ -455,7 +456,7 @@ public sealed class Store : IDisposable
                 }
             }
 
-            Put("machine:" + machine, now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture), transaction);
+            if (!told) Put("machine:" + machine, now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture), transaction);
             transaction.Commit();
             return kept;
         }

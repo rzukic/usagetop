@@ -237,6 +237,47 @@ public class AntigravityProviderTests
     }
 }
 
+public class MistralMonthTests
+{
+    private const string Body = """
+        {"completion":{"models":{"m::m":{"input":[{"event_type":"api_tokens","billing_metric":"m","billing_group":"input","timestamp":"2026-12-03","value":999}]}}},
+         "vibe_code":{"completion":{"models":{"cli::flash":{
+           "input":[{"event_type":"api_tokens","billing_metric":"flash","billing_group":"input","timestamp":"2026-12-03","value":100,"api_zone":"global","service_tier":"standard"},
+                    {"event_type":"api_tokens","billing_metric":"flash","billing_group":"input","timestamp":"2026-12-04T00:00:00Z","value":5,"api_zone":"global","service_tier":"standard"}],
+           "cached":[{"event_type":"api_tokens","billing_metric":"flash","billing_group":"cached","timestamp":"2026-12-03","value":1000,"api_zone":"global","service_tier":"standard"}],
+           "output":[{"event_type":"api_tokens","billing_metric":"flash","billing_group":"output","timestamp":"2026-12-03","value":10,"api_zone":"global","service_tier":"standard"}]}}}},
+         "currency":"EUR","prices":[
+           {"event_type":"api_tokens","billing_metric":"flash","billing_group":"input","api_zone":"global","service_tier":"standard","price":"0.01"},
+           {"event_type":"api_audio_seconds","billing_metric":"flash","billing_group":"input","api_zone":"global","service_tier":"standard","price":"9"},
+           {"event_type":"api_tokens","billing_metric":"flash","billing_group":"cached","api_zone":"global","service_tier":"standard","price":"1E-3"},
+           {"event_type":"api_tokens","billing_metric":"flash","billing_group":"output","api_zone":"global","service_tier":"standard","price":"0.1"}]}
+        """;
+
+    [Fact]
+    public void The_plans_work_is_told_by_day_and_model_at_its_own_prices()
+    {
+        var month = MistralProvider.ParseMonth(Body)!;
+        Assert.Equal("EUR", month.Currency);
+        var first = month.Work.Single(work => work.Day == new DateOnly(2026, 12, 3));
+        Assert.Equal(("flash", 100, 1000, 10), (first.Model, first.Input, first.Cached, first.Output));
+        Assert.Equal(3, first.Money, 0.0001);
+        Assert.Equal(2, month.Work.Count);
+    }
+
+    [Theory]
+    [InlineData("<html>Sign in</html>")]
+    [InlineData("{\"detail\":null}")]
+    public void A_sign_in_page_is_no_month(string body) => Assert.Null(MistralProvider.ParseMonth(body));
+
+    [Theory]
+    [InlineData("ory_session_ab=xyz", "ory_session_ab=xyz")]
+    [InlineData("Cookie: a=1; ory_session_ab=x=y; csrftoken=2", "ory_session_ab=x=y")]
+    [InlineData("xyz", null)]
+    [InlineData("", null)]
+    public void The_session_is_found_in_what_was_pasted(string pasted, string? session) =>
+        Assert.Equal(session, MistralProvider.SessionCookie(pasted));
+}
+
 public class WorthTests
 {
     [Fact]

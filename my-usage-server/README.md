@@ -60,8 +60,12 @@ mostly say only how many percent of a limit went; tokens come from two places:
 
 - **The provider itself.** ChatGPT tells the whole account's tokens per day, back
   to when OpenAI began to count; the server reads them once an hour. Mistral tells
-  what its budget is worth in money.
-- **Your machines.** For Claude, Antigravity, Muse and Kimi a small script sends daily
+  what its budget is worth in money, and its website tells the tokens of every day
+  and model: sign in on admin.mistral.ai and give the value of its `ory_session_…`
+  cookie under **Website login** in Accounts. An API key is not told those.
+- **Your machines, if you like.** Claude, Antigravity, Muse and Kimi tell the server
+  only percentages. Without more they are turned into tokens by what a percent was
+  last known to be worth, as an estimate. For exact counts a small script sends daily
   totals per provider and model, and nothing else: no prompts, no file, project or
   session names. On each machine that runs coding agents, with Node 20 or newer:
 
@@ -320,7 +324,7 @@ Every `/api` call needs `Authorization: Bearer <token>`.
 | `PUT /api/plans/price/{account}` | `{ "monthly": 100 }` sets what a plan costs; `null` goes back to the list price |
 | `POST /api/refresh` | Asks every provider now, returns the snapshot |
 | `GET /api/credentials` | Every account added: `key`, `provider`, `name`, `displayName`, `removable` (always true now), `configured`, `renews`; never the tokens |
-| `PUT /api/credentials/{account}` | `{ "token": … }`, or a whole session with `refreshToken`, `expiresAt`, `accountId`; also `kimiChina`, `mistralBudget`, `mistralSpent` |
+| `PUT /api/credentials/{account}` | `{ "token": … }`, or a whole session with `refreshToken`, `expiresAt`, `accountId`; also `kimiChina`, `mistralBudget`, `mistralSpent`, `mistralWeb` |
 | `DELETE /api/credentials/{account}` | Signs the account out |
 | `POST /api/accounts` | `{ "provider": "claude", "name": "Work" }` adds an account (the provider's first, or another); returns it, with its key |
 | `PATCH /api/accounts/{account}` | `{ "name": … }` renames it; `null` clears the name |

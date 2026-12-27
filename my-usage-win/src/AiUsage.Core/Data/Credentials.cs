@@ -18,6 +18,7 @@ public sealed class Credentials
     private const string KeyKimiChina = "kimi_china";
     private const string KeyMistralBudget = "mistral_budget";
     private const string KeyMistralSpent = "mistral_spent";
+    private const string KeyMistralWeb = "mistral_web";
     private const string KeyServerUrl = "server_url";
     private const string KeyServerToken = "server_token";
     private const string KeyAccounts = "accounts";
@@ -113,6 +114,7 @@ public sealed class Credentials
             values.Remove(KeyExpires(id));
             values.Remove(KeyAccount(id));
             values.Remove(KeyBorrowed(id));
+            if (id == ProviderId.Mistral) values.Remove(Scoped(KeyMistralWeb));
         });
     }
 
@@ -176,6 +178,11 @@ public sealed class Credentials
 
     public void SetMistralSpent(double? value) =>
         Set(Scoped(KeyMistralSpent), value is >= 0.0 ? value.Value.ToString("R") : null);
+
+    /// <summary>The session of Mistral's website: only that is told the tokens, a key is not.</summary>
+    public string? MistralWeb() => Get(Scoped(KeyMistralWeb)) is { Length: > 0 } value ? value : null;
+
+    public void SetMistralWeb(string? value) => Set(Scoped(KeyMistralWeb), value?.Trim());
 
     // ---- The server the app reads from (one per file) ------------------------
 
