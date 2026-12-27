@@ -246,13 +246,12 @@ public class SpendTests
             Make.Snapshot(Clock.Minutes(minute), Make.Ok(ProviderId.Mistral, new UsageWindow("Vibe", left, Reset, Budget: 30, Currency: "USD"))), ["mistral"]);
         At(0, 100f);
         At(60, 60f);
-        store.RecordWork("account:mistral", [Work(60, 8_000_000, 11, "mistral")], Clock.T0, told: true);
+        store.RecordWork("account:mistral", [Work(60, 8_000_000, 11, "mistral")], Clock.T0);
 
         var account = Assert.Single(Of(store, 61));
         Assert.Equal((12, 8_000_000), (account.Days[Day(60)].Money, account.Days[Day(60)].Tokens));
         Assert.Equal((12, 8_000_000), (account.Periods[0].Money!.Value, account.Periods[0].Tokens!.Value));
         Assert.Equal((30, 20_000_000), (account.Full!.Money, account.Full.Tokens!.Value));
-        Assert.Empty(store.Machines());
     }
 
     [Fact]
@@ -267,7 +266,7 @@ public class SpendTests
         At(60, 60f);
         At(day + 60, 40f); // a dear model: many percent, few tokens
         At(2 * day + 60, 30f); // and a day the website was not asked for
-        store.RecordWork("account:mistral", [Work(60, 80_000_000, 11, "mistral"), Work(day + 60, 100_000, 6, "mistral")], Clock.T0, told: true);
+        store.RecordWork("account:mistral", [Work(60, 80_000_000, 11, "mistral"), Work(day + 60, 100_000, 6, "mistral")], Clock.T0);
 
         var days = Assert.Single(Of(store, 2 * day + 61)).Days;
         Assert.Equal(0, days[Day(day + 60)].TokensGuess);
@@ -342,25 +341,63 @@ public class SpendTests
         store.RecordWork("Mac", [Work(0, 900, 9)], Clock.T0);
         store.RecordWork("PC", [Work(0, 100, 1)], Clock.Minutes(5));
         Assert.Equal([900L, 100L], store.Work().Select(pair => pair.Row.Tokens).ToArray());
-        Assert.Equal([("Mac", Clock.T0), ("PC", Clock.Minutes(5))], store.Machines());
+    }
+
+    private const string Answer = """
+        [{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success","value":{"buckets":[
+          {"day":"2026-12-26","provider":"claude","model":"claude-opus-5-6","sourcePath":"/a","totals":{"uncachedInputTokens":1,"cachedInputTokens":20,"cacheCreationTokens":3,"outputTokens":4,"reasoningTokens":2},"costUsd":1.5,"costSource":"modelPriced"},
+          {"day":"2026-12-26","provider":"claude","model":"claude-opus-5-6","sourcePath":"/b","totals":{"uncachedInputTokens":10,"cachedInputTokens":0,"cacheCreationTokens":0,"outputTokens":0},"costUsd":0.5,"costSource":"modelPriced"},
+          {"day":"2026-12-26","provider":"codex","model":"new","totals":{"uncachedInputTokens":7},"costUsd":0,"costSource":"unpriced"},
+          {"day":"2026-12-26","provider":"grok","model":"x","totals":{"uncachedInputTokens":7},"costUsd":0,"costSource":"unpriced"}]}}}]
+        """;
+
+    [Fact]
+    public void T3s_answer_is_a_row_for_each_day_provider_and_model()
+    {
+        var rows = T3.Parse(Answer)!;
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new WorkRow("2026-12-26", "claude", "claude-opus-5-6", 11, 20, 3, 0, 4, 2), rows[0]);
+        Assert.Equal(("chatgpt", 7L, null), (rows[1].Provider, rows[1].Tokens, rows[1].Usd));
+    }
+
+    [Theory]
+    [InlineData("{\"_tag\":\"Exit\",\"requestId\":\"1\",\"exit\":{\"_tag\":\"Failure\",\"cause\":[]}}")]
+    [InlineData("{\"_tag\":\"Exit\"}")]
+    [InlineData("nonsense")]
+    public void A_failure_of_T3s_is_no_answer(string answer) => Assert.Null(T3.Parse(answer));
+
+    [Fact]
+    public void An_account_says_which_models_it_was()
+    {
+        using var temp = new TempStore();
+        using var store = temp.Open();
+        Read(store, 0, ("claude", 100f, Reset), ("claude-2", 100f, Reset));
+        Read(store, 60, ("claude", 90f, Reset), ("claude-2", 70f, Reset));
+        store.RecordWork("Mac", [Work(60, 4_000_000, 40), Work(60, 400, 4) with { Model = "small" }, Work(60, 40, 4) with { Model = "small[2]" }], Clock.T0);
+
+        var models = Of(store, 61).Single(account => account.Key == "claude").Models;
+        Assert.Equal(["model", "small"], models.Keys.Order());
+        Assert.Equal((10, 1_000_000), models["model"][Day(60)]);
+        Assert.Equal((2, 110), models["small"][Day(60)]);
     }
 
     [Fact]
-    public void A_report_with_anything_odd_in_it_is_refused_whole()
+    public void Machines_are_kept_by_name_and_sealed()
     {
-        Api.WorkDay Good() => new("2026-12-26", "claude", "claude-opus-5-6", 1, 2, 3, 0, 4, null);
-        Assert.Equal(10, Assert.Single(Api.WorkRows(new("Mac", [Good()])).Rows!).Tokens);
+        var credentials = Credentials.InMemory(new Plain());
+        credentials.SetT3Machine(new("Mac", "https://a", "k1", "UTC"));
+        credentials.SetT3Machine(new("PC", "https://b", "k2", "UTC"));
+        credentials.SetT3Machine(new("Mac", "https://a", "k3", "UTC"));
+        Assert.Equal(["k2", "k3"], credentials.T3Machines().Select(machine => machine.Key));
+        Assert.True(credentials.RemoveT3Machine("PC"));
+        Assert.False(credentials.RemoveT3Machine("PC"));
+        Assert.Single(credentials.T3Machines());
+    }
 
-        Assert.Null(Api.WorkRows(new(" ", [Good()])).Rows);
-        Assert.Null(Api.WorkRows(new("Mac", null)).Rows);
-        foreach (var bad in new[]
-        {
-            Good() with { Day = "26.12.2026" }, Good() with { Provider = "nobody" }, Good() with { Model = "" },
-            Good() with { Input = -1 }, Good() with { WrittenLong = 9 }, Good() with { Usd = -1 },
-        })
-        {
-            Assert.Equal("Not a day's total: number 2", Api.WorkRows(new("Mac", [Good(), bad])).Wrong);
-        }
+    private sealed class Plain : ISecretSealer
+    {
+        public string Seal(string value) => value;
+        public string? Unseal(string value) => value;
     }
 
     [Fact]

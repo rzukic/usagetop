@@ -35,40 +35,8 @@ public static class Api
 
     public sealed record PriceBody(double? Monthly);
 
-    public sealed record WorkDay(
-        string? Day, string? Provider, string? Model,
-        long Input, long Cached, long Written, long WrittenLong, long Output, double? Usd);
-
-    public sealed record WorkBody(string? Machine, List<WorkDay>? Days);
-
-    private const int MaxWorkRows = 20_000;
-
-    /// <summary>The rows of a report, or what is wrong with it: all of it counts or none.</summary>
-    internal static (IReadOnlyList<WorkRow>? Rows, string? Wrong) WorkRows(WorkBody body)
-    {
-        if (body.Machine?.Trim() is not { Length: > 0 and <= 60 } || body.Days is not { Count: <= MaxWorkRows } days)
-        {
-            return (null, "Give a machine and its days");
-        }
-
-        var rows = new List<WorkRow>(days.Count);
-        foreach (var day in days)
-        {
-            var counts = new[] { day.Input, day.Cached, day.Written, day.WrittenLong, day.Output };
-            if (!DateOnly.TryParseExact(day.Day, "yyyy-MM-dd", out _)
-                || ProviderCatalog.FromKey(day.Provider ?? "") is not { } provider
-                || day.Model is not { Length: > 0 and <= 100 } model
-                || counts.Any(count => count is < 0 or > 1_000_000_000_000)
-                || day.WrittenLong > day.Written
-                || day.Usd is < 0 or > 1_000_000)
-            {
-                return (null, $"Not a day's total: number {rows.Count + 1}");
-            }
-
-            rows.Add(new WorkRow(day.Day!, provider.Key, model, day.Input, day.Cached, day.Written, day.WrittenLong, day.Output, day.Usd));
-        }
-        return (rows, null);
-    }
+    /// <summary>A machine's T3 Code: its T3 Connect address and a key from `t3 auth session issue`.</summary>
+    public sealed record MachineBody(string? Name, string? Url, string? Key, string? Zone);
 
     /// <summary>"Europe/Vienna", or UTC for a name this machine does not know.</summary>
     internal static TimeZoneInfo Zone(string? name) =>
@@ -144,19 +112,44 @@ public static class Api
         api.MapGet("/spend", (Store store, Poller poller, string? tz) =>
         {
             var now = DateTimeOffset.UtcNow;
-            return Results.Json(Wire.Spend(Spend.Of(store, poller.Current, now, Zone(tz)), store.Machines(), now));
+            return Results.Json(Wire.Spend(Spend.Of(store, poller.Current, now, Zone(tz)), now));
         });
 
-        // A machine's daily token totals per provider and model, from report.mjs.
-        // Totals only: there is no field for anything else.
-        api.MapPut("/work", (WorkBody body, Store store, Prices prices) =>
-        {
-            var (rows, wrong) = WorkRows(body);
-            if (rows == null) return Results.Json(new { error = wrong }, statusCode: 400);
+        // The machines whose T3 Code this asks for tokens and models. Never the keys.
+        api.MapGet("/machines", (Credentials credentials, Store store, T3 t3) => Results.Json(
+            credentials.T3Machines().Select(machine => new
+            {
+                name = machine.Name,
+                state = t3.StateOf(machine.Name).ToString().ToLowerInvariant(),
+                at = store.ReadAt(machine.Name)?.ToUnixTimeMilliseconds(),
+            }).ToList()));
 
-            var kept = store.RecordWork(body.Machine!.Trim(), prices.Fill(rows), DateTimeOffset.UtcNow);
-            prices.Wake();
-            return Results.Json(new { kept });
+        // Read once before it is kept, so a wrong address or key is told right away.
+        api.MapPost("/machines", async (MachineBody body, Credentials credentials, T3 t3, CancellationToken cancellation) =>
+        {
+            if (body.Name?.Trim() is not { Length: > 0 and <= 40 } name || name.Contains(':')
+                || !Uri.TryCreate(body.Url?.Trim(), UriKind.Absolute, out var url) || url.Scheme is not ("https" or "http")
+                || body.Key?.Trim() is not { Length: > 0 and < 4000 } key)
+            {
+                return Results.Json(new { error = "A name, an address and a key are needed" }, statusCode: 400);
+            }
+
+            var machine = new T3Machine(name, url.GetLeftPart(UriPartial.Authority), key, Zone(body.Zone).Id);
+            var state = await t3.ReadAsync(machine, cancellation);
+            if (state != T3.State.Read)
+            {
+                t3.Forget(name);
+                return Results.Json(new { error = state == T3.State.Refused ? "The key was refused" : "No answer from that address" }, statusCode: 400);
+            }
+            credentials.SetT3Machine(machine);
+            return Results.NoContent();
+        });
+
+        // Its totals stay, like the history of a removed account.
+        api.MapDelete("/machines/{name}", (string name, Credentials credentials, T3 t3) =>
+        {
+            t3.Forget(name);
+            return credentials.RemoveT3Machine(name) ? Results.NoContent() : Results.NotFound();
         });
 
         // What an account actually costs. Null forgets it and falls back to the

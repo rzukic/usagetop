@@ -217,7 +217,7 @@ public sealed class Poller(
             var rate = store.Rate(read.Currency);
             store.RecordWork("account:" + usage.AccountKey, read.Work.Select(work => new WorkRow(
                 work.Day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), "mistral", work.Model,
-                work.Input, work.Cached, 0, 0, work.Output, work.Money > 0 ? work.Money * rate : null)).ToList(), now, told: true);
+                work.Input, work.Cached, 0, 0, work.Output, work.Money > 0 ? work.Money * rate : null)).ToList(), now);
         }
         lock (_webRead) _webRead.Add(usage.AccountKey);
     }

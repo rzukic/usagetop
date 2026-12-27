@@ -46,6 +46,8 @@ builder.Services.AddSingleton(services => new Prices(
     new HttpClient { Timeout = TimeSpan.FromMinutes(2) },
     services.GetRequiredService<ILogger<Prices>>()));
 builder.Services.AddHostedService(services => services.GetRequiredService<Prices>());
+builder.Services.AddSingleton<T3>();
+builder.Services.AddHostedService(services => services.GetRequiredService<T3>());
 
 var app = builder.Build();
 Api.Map(app, apiToken);

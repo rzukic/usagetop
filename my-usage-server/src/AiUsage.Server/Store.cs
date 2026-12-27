@@ -410,8 +410,7 @@ public sealed class Store : IDisposable
     /// only when it is larger: the agents delete their old logs, so a day read
     /// again later may have lost part of itself, but it never truly shrinks.
     /// </summary>
-    /// <param name="told">By the provider itself, so there is no machine to list.</param>
-    public int RecordWork(string machine, IReadOnlyList<WorkRow> rows, DateTimeOffset now, bool told = false)
+    public int RecordWork(string machine, IReadOnlyList<WorkRow> rows, DateTimeOffset now)
     {
         lock (_gate)
         {
@@ -456,7 +455,6 @@ public sealed class Store : IDisposable
                 }
             }
 
-            if (!told) Put("machine:" + machine, now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture), transaction);
             transaction.Commit();
             return kept;
         }
@@ -487,10 +485,19 @@ public sealed class Store : IDisposable
         }
     }
 
-    /// <summary>When each machine last sent its totals.</summary>
-    public IReadOnlyList<(string Machine, DateTimeOffset At)> Machines() => Read(
-        "SELECT substr(key, 9), value FROM kv WHERE key LIKE 'machine:%' ORDER BY key",
-        reader => (reader.GetString(0), DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(reader.GetString(1), CultureInfo.InvariantCulture))));
+    /// <summary>When a machine last told its totals; null before the first time.</summary>
+    public DateTimeOffset? ReadAt(string machine) =>
+        long.TryParse(Get("read:" + machine), out var at) ? DateTimeOffset.FromUnixTimeMilliseconds(at) : null;
+
+    public void SetReadAt(string machine, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            using var transaction = _connection.BeginTransaction();
+            Put("read:" + machine, now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture), transaction);
+            transaction.Commit();
+        }
+    }
 
     public void RecordAccountTokens(string account, IReadOnlyDictionary<DateOnly, long> days)
     {

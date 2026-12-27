@@ -61,7 +61,6 @@ public static class Wire
     /// </summary>
     public static JsonObject Spend(
         IReadOnlyList<SpendAccount> accounts,
-        IReadOnlyList<(string Machine, DateTimeOffset At)> machines,
         DateTimeOffset now)
     {
         static JsonNode? Round(double? value) => value is { } number ? Math.Round(number, 2) : null;
@@ -110,6 +109,8 @@ public static class Wire
                     ["tokensGuess"] = Round(period.TokensGuess),
                 }).ToArray()),
                 ["days"] = days,
+                ["models"] = new JsonObject(account.Models.Select(model => KeyValuePair.Create(model.Key, (JsonNode?)new JsonObject(model.Value
+                    .Select(day => KeyValuePair.Create(day.Key, (JsonNode?)new JsonArray(Round(day.Value.Money), Math.Round(day.Value.Tokens)))))))),
                 ["stops"] = Spans(account.Stops),
                 ["gaps"] = Spans(account.Gaps),
             });
@@ -119,8 +120,6 @@ public static class Wire
         {
             ["now"] = now.ToUnixTimeMilliseconds(),
             ["accounts"] = list,
-            ["machines"] = new JsonArray(machines
-                .Select(machine => (JsonNode)new JsonObject { ["name"] = machine.Machine, ["at"] = machine.At.ToUnixTimeMilliseconds() }).ToArray()),
         };
     }
 

@@ -27,7 +27,6 @@ public static class WebUi
         ("/plans.js", "web/plans.js", "text/javascript; charset=utf-8"),
         ("/favicon.svg", "web/favicon.svg", "image/svg+xml"),
         // Not part of the page: what a machine runs to send its token totals.
-        ("/report.mjs", "web/report.mjs", "text/javascript; charset=utf-8"),
     ];
 
     public static void Map(WebApplication app)

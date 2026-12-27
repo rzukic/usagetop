@@ -35,6 +35,7 @@ public sealed record SpendAccount(
     DateTimeOffset? First, DateTimeOffset? Last,
     IReadOnlyList<SpendPeriod> Periods,
     IReadOnlyDictionary<string, SpendDay> Days,
+    IReadOnlyDictionary<string, Dictionary<string, (double Money, double Tokens)>> Models,
     IReadOnlyList<(DateTimeOffset From, DateTimeOffset To)> Stops,
     IReadOnlyList<(DateTimeOffset From, DateTimeOffset To)> Gaps);
 
@@ -104,6 +105,7 @@ public static partial class Spend
         public required List<Period> Periods;
         public readonly Dictionary<string, double> UsedOn = [];
         public readonly Dictionary<string, (double Money, double Tokens)> Logged = [];
+        public readonly Dictionary<string, Dictionary<string, (double Money, double Tokens)>> Models = []; // by model, then day
         public bool Whole; // the provider counted the tokens itself, so no machine can be missing
         public IReadOnlySet<string> Told = new HashSet<string>(); // the days it did so model by model, as they went
     }
@@ -276,15 +278,24 @@ public static partial class Spend
             .ToLookup(pair => pair.Machine["account:".Length..], pair => pair.Row.Day);
         foreach (var track in tracks) track.Told = told[track.Key].ToHashSet();
 
+        var models = store.Work().ToLookup(pair => (pair.Row.Provider, pair.Row.Day), pair => pair.Row);
         foreach (var ((provider, day), (money, tokens)) in work)
         {
-            var takers = tracks.Where(track => track.Provider == provider && !track.Whole).ToList();
+            // Where the provider counts for itself, the machines still say which models it was.
+            var counts = tracks.Where(track => track.Provider == provider && !track.Whole).ToList();
+            var takers = counts.Count > 0 ? counts : tracks.Where(track => track.Provider == provider).ToList();
             if (takers.Count == 0) continue;
             var used = takers.Sum(track => track.UsedOn.GetValueOrDefault(day));
             foreach (var track in takers)
             {
                 var part = used > 0 ? track.UsedOn.GetValueOrDefault(day) / used : track == takers[0] ? 1 : 0;
-                if (part > 0) track.Logged[day] = (money * part, tokens * part);
+                if (part <= 0) continue;
+                if (!track.Whole) track.Logged[day] = (money * part, tokens * part);
+                foreach (var model in models[(provider, day)].GroupBy(row => row.Model.Split('[')[0]))
+                {
+                    if (!track.Models.TryGetValue(model.Key, out var its)) track.Models[model.Key] = its = [];
+                    its[day] = (model.Sum(row => row.Usd ?? 0) * part, model.Sum(row => (double)row.Tokens) * part);
+                }
             }
         }
     }
@@ -478,7 +489,7 @@ public static partial class Spend
             limit,
             track.Readings.Count > 0 ? track.Readings[0].At : null,
             track.Readings.Count > 0 ? track.Readings[^1].At : null,
-            periods, days, StopsOf(store, track, labels), gaps);
+            periods, days, track.Models, StopsOf(store, track, labels), gaps);
     }
 
     /// <summary>When the account was at a limit, its short window's or the plan's own, until that reset.</summary>

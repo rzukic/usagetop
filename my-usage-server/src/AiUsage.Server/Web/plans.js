@@ -75,7 +75,7 @@ function tokens(value) {
 
 /** "claude-opus-5-6" as "Opus 5.6", "gpt-6.3-astra" as "GPT 6.3 Astra". */
 function modelName(id) {
-  return id.replace(/^claude-/, '').replace(/-(\d{8}|\d{4}|a)$/, '').replace(/(\d)-(?=\d)/g, '$1.').split('-')
+  return id.replace(/^claude-/, '').replace(/(-(\d{8}|\d{4}|a|low|medium|high|xhigh|tiered|trial))+$/, '').replace(/(\d)-(?=\d)/g, '$1.').split('-')
     .map(word => (word === 'gpt' ? 'GPT' : word.charAt(0).toUpperCase() + word.slice(1))).join(' ');
 }
 
@@ -348,13 +348,32 @@ function numbers(account, range) {
   return list;
 }
 
+/** Which models it was, the most used first; what nobody told the model of comes last. */
+function modelList(account, range) {
+  const { unit } = view, at = unit === 'money' ? 0 : 1, days = range.list.flatMap(bucket => bucket.days);
+  const all = spent(account, unit, days).all;
+  // One model at several efforts is one model.
+  const byName = new Map();
+  for (const [id, its] of Object.entries(account.models)) {
+    byName.set(modelName(id), (byName.get(modelName(id)) || 0) + sum(days.map(day => its[day] && its[day][at])));
+  }
+  const models = [...byName]
+    .filter(([, value]) => value > all * 0.01).sort((a, b) => b[1] - a[1]);
+  const rest = all - sum(models.map(([, value]) => value));
+  if (models.length > 5) models.push(['Others', sum(models.splice(4).map(([, value]) => value))]);
+  if (models.length && rest > all * 0.03) models.push(['Unknown', rest]);
+  if (!models.length) return null;
+  return el('dl', 'models', ...models.map(([name, value]) => el('div', null, el('dt', null, name), el('dd', null, show(value, unit)))));
+}
+
 function planRow(account, range) {
   const periods = account.periods.filter(period => (period.open ? data.now : period.end) > range.from);
   const name = el('span', 'name', el('i', 'dot p-' + account.provider), providerMark(account.provider, 18), el('b', null, account.name),
     account.plan && el('span', 'quiet', account.plan.replace(/^Google AI /, '')));
+  const cycles = periods.length ? cyclesChart(account, periods) : el('span');
   const who = el('div', 'plan-who', name, priceField(account),
     !account.active && account.last && el('span', 'quiet', `${dayFormat.format(account.first)} to ${dayFormat.format(account.last)}`));
-  return el('li', 'plan', who, numbers(account, range), periods.length ? cyclesChart(account, periods) : el('span'));
+  return el('li', 'plan', who, numbers(account, range), el('div', 'plan-more', cycles, modelList(account, range)));
 }
 
 // ---- The page -------------------------------------------------------------------------------
