@@ -256,6 +256,41 @@ public class SpendTests
     }
 
     [Fact]
+    public void Where_the_provider_told_a_day_by_model_nothing_is_added_to_it()
+    {
+        using var temp = new TempStore();
+        using var store = temp.Open();
+        const double day = 24 * 60;
+        void At(double minute, float left) => store.Record(
+            Make.Snapshot(Clock.Minutes(minute), Make.Ok(ProviderId.Mistral, new UsageWindow("Vibe", left, Reset, Budget: 30, Currency: "USD"))), ["mistral"]);
+        At(0, 100f);
+        At(60, 60f);
+        At(day + 60, 40f); // a dear model: many percent, few tokens
+        At(2 * day + 60, 30f); // and a day the website was not asked for
+        store.RecordWork("account:mistral", [Work(60, 80_000_000, 11, "mistral"), Work(day + 60, 100_000, 6, "mistral")], Clock.T0, told: true);
+
+        var days = Assert.Single(Of(store, 2 * day + 61)).Days;
+        Assert.Equal(0, days[Day(day + 60)].TokensGuess);
+        Assert.True(days[Day(2 * day + 60)].TokensGuess > 0);
+    }
+
+    [Fact]
+    public void Tokens_from_before_the_logs_are_not_priced_like_the_newest_model()
+    {
+        using var temp = new TempStore();
+        using var store = temp.Open();
+        const double day = 24 * 60;
+        Read(store, 0, ("chatgpt", 100f, Reset));
+        var date = DateOnly.FromDateTime(Clock.T0.UtcDateTime);
+        store.RecordAccountTokens("chatgpt", new[] { -60, 0, 40, 60 }.ToDictionary(offset => date.AddDays(offset), _ => 100_000_000L));
+        store.RecordWork("Mac", [Work(0, 300_000_000, 30, "chatgpt"), Work(40 * day, 100_000_000, 50, "chatgpt")], Clock.T0);
+
+        var days = Assert.Single(Of(store, 61 * day)).Days;
+        Assert.Equal(20, days[Day(-60 * day)].Money, 0.01); // 80 for 400M, all of them
+        Assert.Equal(50, days[Day(60 * day)].Money, 0.01); // the last weeks' 50 for 100M
+    }
+
+    [Fact]
     public void Without_any_logs_left_the_last_weeks_of_them_say_what_a_percent_is_worth()
     {
         using var temp = new TempStore();

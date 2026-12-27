@@ -105,6 +105,7 @@ public static partial class Spend
         public readonly Dictionary<string, double> UsedOn = [];
         public readonly Dictionary<string, (double Money, double Tokens)> Logged = [];
         public bool Whole; // the provider counted the tokens itself, so no machine can be missing
+        public IReadOnlySet<string> Told = new HashSet<string>(); // the days it did so model by model, as they went
     }
 
     public static IReadOnlyList<SpendAccount> Of(Store store, Snapshot? snapshot, DateTimeOffset now, TimeZoneInfo zone)
@@ -259,16 +260,21 @@ public static partial class Spend
                 var (money, tokens) = days.Aggregate((0.0, 0.0), (sum, day) => (sum.Item1 + day.Value.Money, sum.Item2 + day.Value.Tokens));
                 return tokens >= 2e7 && money > 0 ? money / tokens : null;
             }
-            // The usual price is the latest known: with the logs gone, that of their last weeks.
+            // Before the logs it is their usual price, after them that of their last weeks.
             var last = own.Count > 0 ? own.Max(day => day.Day.DayNumber) : 0;
-            var usual = Rate(own.Where(day => last - day.Day.DayNumber <= 14)) ?? Rate(own);
+            var usual = Rate(own);
+            var latest = Rate(own.Where(day => last - day.Day.DayNumber <= 14));
             foreach (var row in counted[track.Key])
             {
                 var day = Date(row.Day);
-                var rate = Rate(own.Where(other => Math.Abs(other.Day.DayNumber - day.DayNumber) <= 4)) ?? usual ?? 0;
+                var rate = Rate(own.Where(other => Math.Abs(other.Day.DayNumber - day.DayNumber) <= 4)) ?? (day.DayNumber > last ? latest : null) ?? usual ?? 0;
                 track.Logged[row.Day] = (row.Tokens * rate, row.Tokens);
             }
         }
+
+        var told = store.Work().Where(pair => pair.Machine.StartsWith("account:", StringComparison.Ordinal))
+            .ToLookup(pair => pair.Machine["account:".Length..], pair => pair.Row.Day);
+        foreach (var track in tracks) track.Told = told[track.Key].ToHashSet();
 
         foreach (var ((provider, day), (money, tokens)) in work)
         {
@@ -385,7 +391,7 @@ public static partial class Spend
             var used = track.UsedOn.GetValueOrDefault(day);
             double money = 0, tokens = 0;
             // The provider's own count is complete, except that it runs behind on the day still going.
-            if (worth is { } known && used >= 1 && (!track.Whole || string.CompareOrdinal(day, settled) >= 0)
+            if (worth is { } known && used >= 1 && !track.Told.Contains(day) && (!track.Whole || string.CompareOrdinal(day, settled) >= 0)
                 && got.Tokens / used < (track.Whole ? known.Tokens : known.Least) * Factor(track.Provider, day))
             {
                 var factor = Factor(track.Provider, day);
