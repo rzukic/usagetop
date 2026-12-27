@@ -10,13 +10,20 @@ namespace AiUsage.Server;
 /// and what the cycle gave against a plain one, so refills and offers count, and an
 /// offer only from when it began. All three are readings and dates, never an
 /// estimate from the logs. The money and the tokens are what went, null when nothing
-/// tells; the guessed part is work the limit saw and no machine reported.
+/// tells; the guessed part is work the limit saw and no machine reported. The share
+/// is how much of what was given went. The most is what all of it would have come to
+/// at the rate it went at; null for a cycle seen from the middle only. The size is
+/// what it gave next to a plain cycle of the plan the account is on now.
 /// </summary>
 public sealed record SpendPeriod(
     DateTimeOffset Start, DateTimeOffset End, DateTimeOffset Due, bool Open,
     double Used, double Room, double Given,
     double? Money, double MoneyGuess,
-    double? Tokens, double TokensGuess);
+    double? Tokens, double TokensGuess,
+    double Share, double? MoneyMax, double? TokensMax, string? Plan, double Size);
+
+/// <summary>A plan an account was on, until the next one, and its price a month: the one paid, or the usual one.</summary>
+public sealed record SpendPlan(DateTimeOffset Since, string Name, double? Monthly, bool Listed);
 
 /// <summary>What an account went through on one day.</summary>
 public sealed record SpendDay(double Money, double Tokens, double MoneyGuess, double TokensGuess);
@@ -31,7 +38,7 @@ public sealed record SpendLimit(double Money, double? Tokens, bool Month, IReadO
 
 public sealed record SpendAccount(
     string Key, string Provider, string Name, string? Plan, bool Active,
-    double? Monthly, bool Listed, SpendLimit? Full,
+    IReadOnlyList<SpendPlan> Plans, SpendLimit? Full,
     DateTimeOffset? First, DateTimeOffset? Last,
     IReadOnlyList<SpendPeriod> Periods,
     IReadOnlyDictionary<string, SpendDay> Days,
@@ -47,7 +54,7 @@ public sealed record SpendAccount(
 /// </summary>
 public static partial class Spend
 {
-    /// <summary>What a plan is usually sold for a month. A price set on the page wins.</summary>
+    /// <summary>What a plan is usually sold for a month, where the account does not say what it pays.</summary>
     private static readonly Dictionary<string, double> ListPrices = new(StringComparer.OrdinalIgnoreCase)
     {
         ["claude|pro"] = 20, ["claude|max"] = 100, ["claude|max 5x"] = 100, ["claude|max 20x"] = 200, ["claude|ultra"] = 200,
@@ -55,7 +62,7 @@ public static partial class Spend
         ["antigravity|google ai pro"] = 20, ["antigravity|google ai ultra"] = 100,
         ["muse|everyday"] = 5, ["muse|high"] = 15, ["muse|power"] = 50, ["muse|maximum"] = 200,
         ["kimi|plus"] = 19, ["kimi|pro"] = 39, ["kimi|max"] = 99, ["kimi|ultra"] = 199,
-        ["mistral|pro"] = 15,
+        ["mistral|pro"] = 14.99, ["mistral|education"] = 5.99,
     };
 
     /// <summary>Times a provider gave more than the plan has. A percent is worth that much more then.</summary>
@@ -106,6 +113,9 @@ public static partial class Spend
         public readonly Dictionary<string, double> UsedOn = [];
         public readonly Dictionary<string, (double Money, double Tokens)> Logged = [];
         public readonly Dictionary<string, Dictionary<string, (double Money, double Tokens)>> Models = []; // by model, then day
+        public IReadOnlyList<(string Day, string Plan)> Plans = []; // from which day on
+        public string? PlanOn(string day) => Plans.Count == 0 ? null
+            : Plans.LastOrDefault(plan => string.CompareOrdinal(plan.Day, day) <= 0) is { Plan: { } plan } ? plan : Plans[0].Plan;
         public bool Whole; // the provider counted the tokens itself, so no machine can be missing
         public IReadOnlySet<string> Told = new HashSet<string>(); // the days it did so model by model, as they went
     }
@@ -126,6 +136,7 @@ public static partial class Spend
             {
                 Key = account.Key, Provider = ProviderCatalog.Of(parsed.Provider).Key, Label = label,
                 Readings = readings, Periods = PeriodsOf(WindowsOf(readings)),
+                Plans = store.Plans(account.Key).Select(plan => (DayOf(plan.Since), plan.Plan)).ToList(),
             };
             foreach (var drop in track.Periods.SelectMany(period => period.Drops))
             {
@@ -141,10 +152,15 @@ public static partial class Spend
         var result = new List<SpendAccount>();
         foreach (var group in tracks.GroupBy(track => track.Provider))
         {
-            var worth = WorthOf(group.ToList());
+            // A percent of one plan is not a percent of another, so each is learnt from its own days.
+            var its = group.ToList();
+            var pooled = WorthOf(its);
+            var worths = its.SelectMany(track => track.Plans).Select(plan => plan.Plan).Distinct()
+                .ToDictionary(plan => plan, plan => WorthOf(its, (track, day) => track.PlanOn(day) == plan) ?? pooled);
+            Worth? On(string? plan) => plan == null ? pooled : worths.GetValueOrDefault(plan, pooled);
             var models = ModelsOf(store, group.Key);
-            foreach (var track in group) result.Add(AccountOf(store, track, worth, 
-                worth is { } all ? (from, to) => MixOf(track, group.ToList(), all, models, from, to) : null,
+            foreach (var track in group) result.Add(AccountOf(store, track, day => On(track.PlanOn(day)),
+                pooled is { } any ? (from, to) => MixOf(track, its, On(track.PlanOn(to)) ?? any, models, from, to) : null,
                 models.Keys.Where(day => models[day].Values.Sum() > 1).Max(StringComparer.Ordinal), usages, windows[track.Key], now, zone, DayOf));
         }
 
@@ -313,10 +329,10 @@ public static partial class Spend
             .Select(offer => offer.Factor).FirstOrDefault(1);
 
     /// <summary>Learnt from the days where the machines account for what the limit lost.</summary>
-    private static Worth? WorthOf(IReadOnlyList<Track> tracks, Func<string, bool>? only = null, int fewest = 1)
+    private static Worth? WorthOf(IReadOnlyList<Track> tracks, Func<Track, string, bool>? only = null, int fewest = 1)
     {
-        var days = tracks.SelectMany(track => track.UsedOn.Select(day => (day.Key, Used: day.Value, Got: track.Logged.GetValueOrDefault(day.Key))))
-            .Where(day => only == null || only(day.Key))
+        var days = tracks.SelectMany(track => track.UsedOn.Where(day => only == null || only(track, day.Key))
+                .Select(day => (day.Key, Used: day.Value, Got: track.Logged.GetValueOrDefault(day.Key))))
             .GroupBy(day => day.Key)
             .Select(day => (Factor: Factor(tracks[0].Provider, day.Key), Used: day.Sum(d => d.Used), Money: day.Sum(d => d.Got.Money), Tokens: day.Sum(d => d.Got.Tokens)))
             .Where(day => day.Used >= 3 && day.Tokens > 0)
@@ -365,25 +381,27 @@ public static partial class Spend
             .Select(part => (Model: part.Key, Money: part.Sum(day => day.Value)))
             .OrderByDescending(part => part.Money).ToList();
         var most = parts.Sum(part => part.Money);
+        var plan = track.PlanOn(to);
         if (parts.Count > 0 && parts[0].Money >= 0.6 * most && WorthOf(tracks,
-            day => models.TryGetValue(day, out var own) && own.GetValueOrDefault(parts[0].Model) >= 0.8 * own.Values.Sum(), fewest: 3) is { } worth)
+            (other, day) => other.PlanOn(day) == plan && models.TryGetValue(day, out var own) && own.GetValueOrDefault(parts[0].Model) >= 0.8 * own.Values.Sum(), fewest: 3) is { } worth)
         {
             return (worth, [parts[0].Model]);
         }
-        return (WorthOf([track], fewest: 3) ?? all, parts.Where(part => part.Money >= 0.25 * most).Select(part => part.Model).ToList());
+        return (WorthOf([track], (_, day) => track.PlanOn(day) == plan, fewest: 3) ?? all, parts.Where(part => part.Money >= 0.25 * most).Select(part => part.Model).ToList());
     }
 
     // ---- One account ------------------------------------------------------------
 
     private static SpendAccount AccountOf(
-        Store store, Track track, Worth? worth, Func<string, string, (Worth Worth, IReadOnlyList<string> Models)>? mix, string? logged, IReadOnlyDictionary<string, ProviderUsage> usages,
+        Store store, Track track, Func<string, Worth?> worthOn, Func<string, string, (Worth Worth, IReadOnlyList<string> Models)>? mix, string? logged, IReadOnlyDictionary<string, ProviderUsage> usages,
         IEnumerable<string> labels, DateTimeOffset now, TimeZoneInfo zone, Func<DateTimeOffset, string> dayOf)
     {
         usages.TryGetValue(track.Key, out var usage);
         var parsed = Account.Parse(track.Key)!.Value;
         var plan = usage?.Plan ?? store.Plan(track.Key);
-        var set = store.Price(track.Key);
-        var listed = set == null && plan != null && ListPrices.ContainsKey($"{track.Provider}|{plan}");
+        var plans = store.Plans(track.Key).Select(on => (on.Since, on.Plan, Paid: store.Paid(track.Key, on.Plan)))
+            .Select(on => new SpendPlan(on.Since, on.Plan,
+                on.Paid ?? (ListPrices.TryGetValue($"{track.Provider}|{on.Plan}", out var usual) ? usual : null), on.Paid == null)).ToList();
         // Everything is in dollars, so that it adds up; without a rate the percentages stand alone.
         var budgets = store.Budgets(track.Key, track.Label);
         budgets = budgets.Count > 0 && store.Rate(budgets[^1].Currency) is { } rate
@@ -392,8 +410,8 @@ public static partial class Spend
         var settled = dayOf(now.AddHours(-6));
 
         // Once nothing is reported any more, the last weeks that were say best what a percent is worth.
-        var since = logged == null || mix == null ? worth
-            : mix(Date(logged).AddDays(-14).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), logged).Worth;
+        var since = logged == null || mix == null ? null
+            : (Worth?)mix(Date(logged).AddDays(-14).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), logged).Worth;
 
         var days = new Dictionary<string, SpendDay>();
         foreach (var day in track.Logged.Keys.Union(track.UsedOn.Keys))
@@ -402,11 +420,11 @@ public static partial class Spend
             var used = track.UsedOn.GetValueOrDefault(day);
             double money = 0, tokens = 0;
             // The provider's own count is complete, except that it runs behind on the day still going.
-            if (worth is { } known && used >= 1 && !track.Told.Contains(day) && (!track.Whole || string.CompareOrdinal(day, settled) >= 0)
+            if (worthOn(day) is { } known && used >= 1 && !track.Told.Contains(day) && (!track.Whole || string.CompareOrdinal(day, settled) >= 0)
                 && got.Tokens / used < (track.Whole ? known.Tokens : known.Least) * Factor(track.Provider, day))
             {
                 var factor = Factor(track.Provider, day);
-                var percent = !track.Whole && string.CompareOrdinal(day, logged) > 0 ? since!.Value : known;
+                var percent = !track.Whole && string.CompareOrdinal(day, logged) > 0 && track.PlanOn(day) == track.PlanOn(logged!) ? since ?? known : known;
                 money = Math.Max(0, used * percent.Money * factor - got.Money);
                 tokens = Math.Max(0, used * percent.Tokens * factor - got.Tokens);
             }
@@ -437,29 +455,44 @@ public static partial class Spend
         {
             var open = period.Due > now && period.End > now - Blind;
             // What was gone before the first reading, what went since, and what was left, each at its own time.
-            var given = Math.Max(0, 100 - period.Room) * Factor(track.Provider, period.Start)
-                + period.Drops.Sum(drop => drop.Used * Factor(track.Provider, drop.At))
-                + period.Left * Factor(track.Provider, period.End);
-            if (worth is null)
+            var before = Math.Max(0, 100 - period.Room) * Factor(track.Provider, period.Start);
+            var gone = period.Drops.Sum(drop => drop.Used * Factor(track.Provider, drop.At));
+            var given = before + gone + period.Left * Factor(track.Provider, period.End);
+            var share = given > 0 ? (before + gone) / given * 100 : 0;
+            var seen = before < 15;
+            // Its end is where the next one was first seen, which can be on the next plan.
+            var late = dayOf(period.Drops.Count > 0 ? period.Drops[^1].At : period.Start);
+            var its = track.PlanOn(late);
+            // Another plan's cycle is as much larger or smaller as a percent of it was worth.
+            var size = its != track.PlanOn(dayOf(now)) && worthOn(late) is { Tokens: > 0 } then && worthOn(dayOf(now)) is { Tokens: > 0 } today
+                ? given * then.Tokens / today.Tokens : given;
+            if (mix == null)
             {
                 return new SpendPeriod(period.Start, period.End, period.Due, open, period.Used, period.Room, given,
-                    budgets.Count > 0 ? BudgetOf(period) * period.Used / 100 : null, 0, null, 0);
+                    budgets.Count > 0 ? BudgetOf(period) * period.Used / 100 : null, 0, null, 0,
+                    share, budgets.Count > 0 && seen ? BudgetOf(period) * given / 100 : null, null, its, size);
             }
 
             double money = 0, tokens = 0, moneyGuess = 0, tokensGuess = 0;
             foreach (var part in period.Drops.GroupBy(drop => dayOf(drop.At)))
             {
-                var share = part.Sum(drop => drop.Used) / track.UsedOn[part.Key];
+                var of = part.Sum(drop => drop.Used) / track.UsedOn[part.Key];
                 if (days.GetValueOrDefault(part.Key) is { } day)
                 {
-                    money += day.Money * share;
-                    tokens += day.Tokens * share;
-                    moneyGuess += day.MoneyGuess * share;
-                    tokensGuess += day.TokensGuess * share;
+                    money += day.Money * of;
+                    tokens += day.Tokens * of;
+                    moneyGuess += day.MoneyGuess * of;
+                    tokensGuess += day.TokensGuess * of;
                 }
             }
+            money += moneyGuess;
+            tokens += tokensGuess;
+            // Of a cycle hardly touched the rate says nothing: the usual one then.
+            var rate = gone >= 8 ? (Money: money / gone, Tokens: tokens / gone)
+                : mix(dayOf(period.Start), late).Worth is var usual ? (usual.Money, usual.Tokens) : default;
             return new SpendPeriod(period.Start, period.End, period.Due, open, period.Used, period.Room, given,
-                budgets.Count > 0 ? BudgetOf(period) * period.Used / 100 : money + moneyGuess, moneyGuess, tokens + tokensGuess, tokensGuess);
+                budgets.Count > 0 ? BudgetOf(period) * period.Used / 100 : money, moneyGuess, tokens, tokensGuess,
+                share, !seen ? null : budgets.Count > 0 ? BudgetOf(period) * given / 100 : rate.Money * given, seen ? rate.Tokens * given : null, its, size);
         }).ToList();
 
         SpendLimit? limit = null;
@@ -485,8 +518,7 @@ public static partial class Spend
             track.Key, track.Provider,
             usage?.DisplayName ?? Account.DisplayNameOf(parsed.Provider, parsed.Slot.Length == 0 ? null : parsed.Slot),
             plan, usage != null,
-            set ?? (listed ? ListPrices[$"{track.Provider}|{plan}"] : null), listed,
-            limit,
+            plans, limit,
             track.Readings.Count > 0 ? track.Readings[0].At : null,
             track.Readings.Count > 0 ? track.Readings[^1].At : null,
             periods, days, track.Models, StopsOf(store, track, labels), gaps);

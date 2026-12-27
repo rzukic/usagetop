@@ -107,6 +107,13 @@ public sealed class Store : IDisposable
                 PRIMARY KEY (account, label, reset_at)
             ) WITHOUT ROWID;
 
+            -- Which plan an account was on, from when. The first row of one is from the beginning.
+            CREATE TABLE IF NOT EXISTS plans (
+                account TEXT    NOT NULL,
+                since   INTEGER NOT NULL,
+                plan    TEXT    NOT NULL,
+                PRIMARY KEY (account, since)
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS kv (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -141,9 +148,9 @@ public sealed class Store : IDisposable
                 var provider = usage.AccountKey;
 
                 // A failed fetch replaces the account's entry and takes the plan
-                // name with it, so keep the last one that was actually read: the
-                // plan history prices a month by it.
-                if (usage.Plan is { Length: > 0 } plan) Put("plan:" + provider, plan, transaction);
+                // name with it, so keep the last one that was actually read, and
+                // since when: the history prices a month by it.
+                if (usage.Plan is { Length: > 0 } plan && !usage.Stale) RecordPlan(provider, plan, now, transaction);
 
                 foreach (var window in usage.Windows)
                 {
@@ -324,34 +331,6 @@ public sealed class Store : IDisposable
     /// <summary>The last plan name an account was seen on, or null when it never said.</summary>
     public string? Plan(string account) => Get("plan:" + account);
 
-    /// <summary>What an account's plan was set to cost a month, or null when it was never set.</summary>
-    public double? Price(string account) =>
-        Get("price:" + account) is { } text
-        && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
-            ? value
-            : null;
-
-    /// <summary>Sets what an account costs a month; null forgets it and falls back to the guess.</summary>
-    public void SetPrice(string account, double? monthly)
-    {
-        lock (_gate)
-        {
-            using var command = _connection.CreateCommand();
-            if (monthly is { } value)
-            {
-                command.CommandText = "INSERT OR REPLACE INTO kv (key, value) VALUES ($key, $value)";
-                command.Parameters.AddWithValue("$value", value.ToString(CultureInfo.InvariantCulture));
-            }
-            else
-            {
-                command.CommandText = "DELETE FROM kv WHERE key = $key";
-            }
-
-            command.Parameters.AddWithValue("$key", "price:" + account);
-            command.ExecuteNonQuery();
-        }
-    }
-
     public long ReadingCount()
     {
         lock (_gate)
@@ -376,6 +355,58 @@ public sealed class Store : IDisposable
         command.Parameters.AddWithValue("$amount", amount);
         command.Parameters.AddWithValue("$currency", (object?)currency ?? DBNull.Value);
         command.ExecuteNonQuery();
+    }
+
+    private void RecordPlan(string account, string plan, DateTimeOffset now, SqliteTransaction transaction)
+    {
+        string? Ask(string sql)
+        {
+            using var command = _connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = sql;
+            command.Parameters.AddWithValue("$account", account);
+            return command.ExecuteScalar() as string;
+        }
+        var before = Ask("SELECT plan FROM plans WHERE account = $account ORDER BY since DESC LIMIT 1");
+
+        void Add(string name, long since)
+        {
+            using var insert = _connection.CreateCommand();
+            insert.Transaction = transaction;
+            insert.CommandText = "INSERT OR REPLACE INTO plans (account, since, plan) VALUES ($account, $since, $plan)";
+            insert.Parameters.AddWithValue("$account", account);
+            insert.Parameters.AddWithValue("$since", since);
+            insert.Parameters.AddWithValue("$plan", name);
+            insert.ExecuteNonQuery();
+        }
+
+        // Before plans had a date there was only the last name.
+        if (before == null) Add(before = Ask("SELECT value FROM kv WHERE key = 'plan:' || $account") ?? plan, 0);
+        if (before != plan) Add(plan, now.ToUnixTimeMilliseconds());
+        Put("plan:" + account, plan, transaction);
+    }
+
+    /// <summary>The plans an account was on, oldest first, each until the next one.</summary>
+    public IReadOnlyList<(DateTimeOffset Since, string Plan)> Plans(string account)
+    {
+        var plans = Read("SELECT since, plan FROM plans WHERE account = $a ORDER BY since",
+            reader => (DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(0)), reader.GetString(1)), account);
+        return plans.Count == 0 && Plan(account) is { } only ? [(DateTimeOffset.UnixEpoch, only)] : plans;
+    }
+
+    /// <summary>What a plan really costs a month, from an account that says so; null for another plan.</summary>
+    public double? Paid(string account, string plan) =>
+        Get("paid:" + account)?.Split('|') is [var its, var amount] && its == plan
+            && double.TryParse(amount, NumberStyles.Float, CultureInfo.InvariantCulture, out var monthly) ? monthly : null;
+
+    public void SetPaid(string account, string plan, double monthly)
+    {
+        lock (_gate)
+        {
+            using var transaction = _connection.BeginTransaction();
+            Put("paid:" + account, plan + "|" + monthly.ToString(CultureInfo.InvariantCulture), transaction);
+            transaction.Commit();
+        }
     }
 
     /// <summary>Every budget seen for a window, oldest cycle first.</summary>

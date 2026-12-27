@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using AiUsage.Data;
 using AiUsage.Net;
 using static AiUsage.Providers.ProviderHelpers;
@@ -129,21 +130,57 @@ public sealed class MistralProvider : IUsageProvider
     /// </summary>
     public static async Task<MistralMonth?> MonthAsync(Credentials credentials, int year, int month, CancellationToken cancellation = default)
     {
-        if (SessionCookie(credentials.MistralWeb()) is not { } cookie) return null;
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://admin.mistral.ai/api/billing/v2/usage?month={month}&year={year}");
-            request.Headers.TryAddWithoutValidation("Cookie", cookie);
-            request.Headers.TryAddWithoutValidation("Accept", "*/*");
-            request.Headers.TryAddWithoutValidation("Referer", "https://admin.mistral.ai/organization/usage");
-            request.Headers.TryAddWithoutValidation("User-Agent", "ai-usage/1.0");
-            using var response = await Web.SendAsync(request, cancellation);
-            return (int)response.StatusCode == 200 ? ParseMonth(await response.Content.ReadAsStringAsync(cancellation)) : null;
+            return await SiteAsync(credentials, $"api/billing/v2/usage?month={month}&year={year}", cancellation) is { } body ? ParseMonth(body) : null;
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellation.IsCancellationRequested)
         {
             return null;
         }
+    }
+
+    private static async Task<string?> SiteAsync(Credentials credentials, string path, CancellationToken cancellation)
+    {
+        if (SessionCookie(credentials.MistralWeb()) is not { } cookie) return null;
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://admin.mistral.ai/" + path);
+        request.Headers.TryAddWithoutValidation("Cookie", cookie);
+        request.Headers.TryAddWithoutValidation("Accept", "*/*");
+        request.Headers.TryAddWithoutValidation("Referer", "https://admin.mistral.ai/organization/usage");
+        request.Headers.TryAddWithoutValidation("User-Agent", "ai-usage/1.0");
+        using var response = await Web.SendAsync(request, cancellation);
+        return (int)response.StatusCode == 200 ? await response.Content.ReadAsStringAsync(cancellation) : null;
+    }
+
+    /// <summary>What the plan really costs a month in euros, taxes and discounts in, by its last invoice. Null when the site does not say.</summary>
+    public static async Task<double?> PaidAsync(Credentials credentials, CancellationToken cancellation = default)
+    {
+        try
+        {
+            return await SiteAsync(credentials, "api/billing/invoices", cancellation) is { } invoices
+                && await SiteAsync(credentials, "subscription", cancellation) is { } page ? ParsePaid(invoices, page) : null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellation.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    internal static double? ParsePaid(string invoices, string page)
+    {
+        // The page carries its data as text inside a script, quotes escaped.
+        var months = Regex.Match(page.Replace("\\\"", "\""), "\"type\":\"CHAT\",\"subscription\":\\{[^{}]*?\"periodicity\":\"(ANNUAL|MONTHLY)\"").Groups[1].Value switch
+        {
+            "ANNUAL" => 12, "MONTHLY" => 1, _ => 0,
+        };
+        using var document = Parse(invoices);
+        if (months == 0 || document == null || Array(document.RootElement, "invoices") is not { } list) return null;
+
+        var last = list.EnumerateArray()
+            .Where(invoice => Text(invoice, "invoice_type") == "subscription" && Text(invoice, "payment_status") == "succeeded"
+                && Text(invoice, "currency") == "EUR" && Integer(invoice, "total_amount_cents") > 0)
+            .OrderBy(invoice => Text(invoice, "issuing_date"), StringComparer.Ordinal).LastOrDefault();
+        return last.ValueKind == JsonValueKind.Object ? Math.Round(Integer(last, "total_amount_cents") / 100.0 / months, 2) : null;
     }
 
     /// <summary>The session out of whatever was pasted: "ory_session_x=y", or a whole Cookie header.</summary>

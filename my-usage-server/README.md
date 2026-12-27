@@ -75,7 +75,8 @@ took, and a hundred of those is the limit: an estimate, which also moves with th
 models used. A day on which the limit fell and no machine reported work is filled
 in the same way and drawn paler, as estimated. Prices are LiteLLM's public list,
 fetched when a new model turns up; a budget in another currency is turned into
-dollars at the European Central Bank's rate. What a plan costs can be changed on the page.
+dollars at the European Central Bank's rate. What a plan costs is its list price, or for Mistral what its last invoice says; a
+plan is remembered with the day it began, so an upgrade counts from there.
 
 ### Accounts
 
@@ -309,7 +310,6 @@ Every `/api` call needs `Authorization: Bearer <token>`.
 | `GET /api/snapshot` | The latest snapshot alone |
 | `GET /api/spend?tz=Europe/Vienna` | Per account: what went and what could have, per cycle and per day, in money and tokens; when it was at a limit |
 | `PUT /api/work` | `{ "machine": "Mac", "days": [{ day, provider, model, input, cached, written, writtenLong, output, usd? }] }`, a machine's daily totals from the app on it. A day sent again replaces the old one unless it is smaller |
-| `PUT /api/plans/price/{account}` | `{ "monthly": 100 }` sets what a plan costs; `null` goes back to the list price |
 | `POST /api/refresh` | Asks every provider now, returns the snapshot |
 | `GET /api/credentials` | Every account added: `key`, `provider`, `name`, `displayName`, `removable` (always true now), `configured`, `renews`; never the tokens |
 | `PUT /api/credentials/{account}` | `{ "token": … }`, or a whole session with `refreshToken`, `expiresAt`, `accountId`; also `kimiChina`, `mistralBudget`, `mistralSpent`, `mistralWeb` |

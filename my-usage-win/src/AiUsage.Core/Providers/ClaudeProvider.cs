@@ -74,7 +74,8 @@ public sealed class ClaudeProvider : IUsageProvider
 
     /// <summary>
     /// The usage endpoint carries no tier, but the OAuth profile does:
-    /// `organization.organization_type` is `claude_pro`, `claude_max`, and so on.
+    /// `organization.organization_type` is `claude_pro`, `claude_max`, and so on,
+    /// and `rate_limit_tier` ends in how many times Pro a Max is.
     /// </summary>
     private static async Task<string?> PlanAsync(
         IReadOnlyDictionary<string, string> headers,
@@ -89,22 +90,20 @@ public sealed class ClaudeProvider : IUsageProvider
             if (document == null) return null;
 
             var organization = Object(document.RootElement, "organization");
-            var type = organization is { } org ? Text(org, "organization_type") : null;
-
-            return type switch
-            {
-                "claude_pro" => "Pro",
-                "claude_max" => "Max",
-                "claude_team" => "Team",
-                "claude_enterprise" => "Enterprise",
-                "claude_free" => "Free",
-                _ => null,
-            };
+            return organization is { } org ? PlanName(Text(org, "organization_type"), Text(org, "rate_limit_tier")) : null;
         }
         catch
         {
             return null;
         }
+    }
+
+    /// <summary>"Max" is the usual one, five times Pro. A plan newer than this code goes by its own name.</summary>
+    internal static string? PlanName(string? type, string? tier)
+    {
+        if (type == null || !type.StartsWith("claude_", StringComparison.Ordinal) || type.Length < 8) return null;
+        if (type == "claude_max" && tier?.EndsWith("_20x", StringComparison.Ordinal) == true) return "Max 20x";
+        return char.ToUpperInvariant(type[7]) + type[8..].Replace('_', ' ');
     }
 
     private static UsageWindow Window(string label, JsonElement json)

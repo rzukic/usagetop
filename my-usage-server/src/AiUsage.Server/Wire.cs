@@ -83,8 +83,10 @@ public static class Wire
                 ["name"] = account.Name,
                 ["plan"] = account.Plan,
                 ["active"] = account.Active,
-                ["monthly"] = account.Monthly,
-                ["listed"] = account.Listed,
+                ["plans"] = new JsonArray(account.Plans.Select(plan => (JsonNode)new JsonObject
+                {
+                    ["since"] = plan.Since.ToUnixTimeMilliseconds(), ["name"] = plan.Name, ["monthly"] = plan.Monthly, ["listed"] = plan.Listed,
+                }).ToArray()),
                 ["full"] = account.Full is { } full
                     ? new JsonObject
                     {
@@ -103,6 +105,11 @@ public static class Wire
                     ["used"] = Round(period.Used),
                     ["room"] = Round(period.Room),
                     ["given"] = Round(period.Given),
+                    ["share"] = Round(period.Share),
+                    ["moneyMax"] = Round(period.MoneyMax),
+                    ["tokensMax"] = Round(period.TokensMax),
+                    ["plan"] = period.Plan,
+                    ["size"] = Round(period.Size),
                     ["money"] = Round(period.Money),
                     ["moneyGuess"] = Round(period.MoneyGuess),
                     ["tokens"] = Round(period.Tokens),

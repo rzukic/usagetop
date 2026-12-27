@@ -298,10 +298,6 @@ function stoppedFor(accounts, from, to) {
   return total;
 }
 
-// The history can begin in the middle of a cycle; what went before counts as gone.
-const whole = period => Math.max(100, period.room);
-const percent = period => (1 - (period.room - period.used) / whole(period)) * 100;
-
 /** How many plain limits a cycle gave, when it was not one: "2×". */
 const times = period => (period.given >= 105 ? +(period.given / 100).toFixed(1) + '×' : '');
 
@@ -312,12 +308,12 @@ function cyclesChart(account, periods) {
     const foot = 20, top = 20, gap = 6, count = periods.length;
     const wide = Math.min((width - gap * (count - 1)) / count, 92);
     const base = height - foot;
-    const max = Math.max(...periods.map(period => period.given), 100);
+    const max = Math.max(...periods.map(period => period.size), 1e-9);
     periods.forEach((period, index) => {
-      const x = index * (wide + gap), tall = period.given / max * (base - top), used = percent(period) / 100 * tall;
+      const x = index * (wide + gap), tall = period.size / max * (base - top), used = period.share / 100 * tall;
       root.append(svg('rect', { class: 'room' + (period.open ? ' open' : ''), 'data-column': index, x: x + 0.7, y: base - tall, width: Math.max(wide - 1.4, 1), height: tall }),
         svg('rect', { class: 'spend', 'data-column': index, x, y: base - used, width: wide, height: used }));
-      if (wide > 30) root.append(svg('text', { class: 'axis now', x, y: base - tall - 6 }, Math.round(percent(period)) + '%'));
+      if (wide > 30) root.append(svg('text', { class: 'axis now', x, y: base - tall - 6 }, Math.round(period.share) + '%'));
       if (times(period) && wide > 60) root.append(svg('text', { class: 'axis', x: x + wide, y: base - tall - 6, 'text-anchor': 'end' }, times(period)));
       const last = index === count - 1 && count > 1 && wide < 44;
       if (index === 0 || index === count - 1 || wide > 60) {
@@ -330,30 +326,45 @@ function cyclesChart(account, periods) {
       if (!period) return null;
       const guessed = period[unit + 'Guess'] > period[unit] * 0.05 ? '~' : '';
       return { column: index, from: index * (wide + gap), to: index * (wide + gap) + wide, content: [el('b', null, `${dayFormat.format(period.start)} to ${period.open ? 'now' : dayFormat.format(period.end)}`),
-        ` ${Math.round(percent(period))}%` + (times(period) && ' of ' + times(period)) + (period[unit] != null ? `, ${guessed}${show(period[unit], unit)}` : '')] };
+        (period.plan && period.plan !== account.plan ? ` ${planName(period.plan)},` : '') + ` ${Math.round(period.share)}%` + (times(period) && ' of ' + times(period))
+        + (period[unit] != null ? `, ${guessed}${show(period[unit], unit)}` : ''),
+        period[unit + 'Max'] != null && el('span', 'most', ` / ~${show(period[unit + 'Max'], unit)}`)].filter(Boolean) };
     };
   });
 }
 
 // ---- One plan ----------------------------------------------------------------------------
 
-function priceField(account) {
-  const input = el('input');
-  input.inputMode = 'decimal';
-  input.value = account.monthly ?? '';
-  input.placeholder = '—';
-  input.dataset.key = 'price|' + account.key;
-  input.setAttribute('aria-label', `${account.name}, price a month`);
-  input.addEventListener('change', async () => {
-    const typed = input.value.trim().replace(',', '.');
-    const monthly = typed === '' ? null : Number(typed);
-    if (monthly != null && !(monthly >= 0)) { input.value = account.monthly ?? ''; return; }
-    try {
-      await api('PUT', `/plans/price/${encodeURIComponent(account.key)}`, { monthly });
-      await load();
-    } catch (problem) { failed(problem); }
-  });
-  return el('label', 'price', input, el('span', null, '€ a month', account.listed && el('span', 'listed', ', list price')));
+/** The plans an account was on in a range, each with when it was, as far as it was then. */
+function plansIn(account, from, to) {
+  const start = Math.min(account.first ?? Infinity, ...Object.keys(account.days).slice(0, 1).map(day => new Date(day + 'T00:00').getTime()));
+  const end = account.active ? data.now : account.last ?? data.now;
+  return account.plans.map((plan, index) => ({
+    ...plan,
+    from: Math.max(plan.since, start, from),
+    to: Math.min(index + 1 < account.plans.length ? account.plans[index + 1].since : Infinity, end, to),
+  })).filter(plan => plan.to > plan.from);
+}
+
+const planName = name => name.replace(/^Google AI /, '');
+
+/** "€5.70 a month"; "~" where it is the usual price, not one the account told. */
+function price(plan) {
+  if (plan.monthly == null) return null;
+  return `${plan.listed ? '~' : ''}€${Number.isInteger(plan.monthly) ? plan.monthly : plan.monthly.toFixed(2)} a month`;
+}
+
+/**
+ * What could have been reached in a range: what went, and what every cycle that
+ * ended in it, or still runs, left over. Null when some of it has no limit to go by.
+ */
+function reachable(account, unit, range, used) {
+  const cycles = account.periods.filter(period => overlap(period.start, period.open ? data.now : period.end, range.from, data.now) > 0);
+  const start = account.periods.length ? keyFormat.format(account.periods[0].start) : null;
+  const days = range.list.flatMap(bucket => bucket.days);
+  if (!cycles.length || cycles.some(period => period[unit + 'Max'] == null)) return null;
+  if (Object.keys(account.days).some(day => day < start && days.includes(day))) return null;
+  return used + sum(cycles.map(period => Math.max(0, period[unit + 'Max'] - period[unit])));
 }
 
 function numbers(account, range) {
@@ -365,13 +376,15 @@ function numbers(account, range) {
   for (const [unit, name] of UNITS) {
     const used = spent(account, unit, days);
     const told = account.periods.some(period => period[unit] != null) || used.all > 0;
-    line(name, unit === view.unit, told ? (used.guess > used.all * 0.05 ? '~' : '') + show(used.all, unit) : '—');
+    const most = told ? reachable(account, unit, range, used.all) : null;
+    line(name, unit === view.unit, told ? (used.guess > used.all * 0.05 ? '~' : '') + show(used.all, unit) : '—',
+      most != null && `/ ~${show(most, unit)}`);
   }
 
-  const first = Math.min(account.first ?? Infinity, ...Object.keys(account.days).slice(0, 1).map(day => new Date(day + 'T00:00').getTime()));
-  const months = overlap(first, account.active ? data.now : account.last ?? data.now, from, to) / MONTH;
+  const paid = plansIn(account, from, to);
+  const cost = sum(paid.map(plan => plan.monthly * (plan.to - plan.from) / MONTH));
   const used = spent(account, 'money', days).all;
-  if (account.monthly > 0 && months > 0 && used > 0) line('Per euro', false, money(used / (account.monthly * months)));
+  if (cost > 0 && used > 0 && paid.every(plan => plan.monthly != null)) line('Per euro', false, money(used / cost));
   if (account.full) {
     line(account.full.month ? 'Full month' : 'Full week', false, '~' + money(account.full.money),
       account.full.tokens != null && '~' + tokens(account.full.tokens));
@@ -380,7 +393,7 @@ function numbers(account, range) {
   }
   if (!account.periods.some(period => period.money != null)) {
     const seen = account.periods.filter(period => overlap(period.start, period.end, from, to) > 0);
-    if (seen.length) line('Limit', true, Math.round(sum(seen.map(period => percent(period) * whole(period))) / sum(seen.map(whole))) + '%', 'used');
+    if (seen.length) line('Limit', true, Math.round(sum(seen.map(period => period.share * period.given)) / sum(seen.map(period => period.given))) + '%', 'used');
   }
   return list;
 }
@@ -406,9 +419,13 @@ function modelList(account, range) {
 function planRow(account, range) {
   const periods = account.periods.filter(period => (period.open ? data.now : period.end) > range.from);
   const name = el('span', 'name', providerMark(account.provider, 18), el('b', null, account.name),
-    account.plan && el('span', 'quiet', account.plan.replace(/^Google AI /, '')));
+    account.plan && el('span', 'quiet', planName(account.plan)));
   const cycles = periods.length ? cyclesChart(account, periods) : el('span');
-  const who = el('div', 'plan-who', name, priceField(account),
+  const paid = plansIn(account, range.from, data.now), now = paid[paid.length - 1];
+  const who = el('div', 'plan-who', name,
+    now && price(now) && el('span', 'price', price(now)),
+    // Those before it in the range, the latest first: "Pro until 12 Dec, ~€20 a month".
+    ...paid.slice(0, -1).reverse().map(plan => el('span', 'quiet', [`${planName(plan.name)} until ${dayFormat.format(plan.to)}`, price(plan)].filter(Boolean).join(', '))),
     !account.active && account.last && el('span', 'quiet', `${dayFormat.format(account.first)} to ${dayFormat.format(account.last)}`));
   return el('li', 'plan', who, numbers(account, range), el('div', 'plan-more', cycles, modelList(account, range)));
 }

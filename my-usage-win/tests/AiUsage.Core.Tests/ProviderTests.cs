@@ -278,6 +278,36 @@ public class MistralMonthTests
         Assert.Equal(session, MistralProvider.SessionCookie(pasted));
 }
 
+public class PlanTests
+{
+    [Theory]
+    [InlineData("claude_pro", "default_claude_pro", "Pro")]
+    [InlineData("claude_max", "default_claude_max_5x", "Max")]
+    [InlineData("claude_max", null, "Max")]
+    [InlineData("claude_max", "default_claude_max_20x", "Max 20x")]
+    [InlineData("claude_ultra", null, "Ultra")]
+    [InlineData("api", null, null)]
+    [InlineData(null, null, null)]
+    public void Claude_names_its_plans(string? type, string? tier, string? plan) => Assert.Equal(plan, ClaudeProvider.PlanName(type, tier));
+
+    private const string Page = """<script>x("\"subscriptions\":[{\"type\":\"API\",\"subscription\":null},{\"type\":\"CHAT\",\"subscription\":{\"plan\":\"EDU\",\"periodicity\":\"ANNUAL\"}}]")</script>""";
+    private const string Invoices = """
+        {"invoices":[
+          {"issuing_date":"2026-11-06","invoice_type":"subscription","payment_status":"succeeded","currency":"EUR","total_amount_cents":6843},
+          {"issuing_date":"2026-12-06","invoice_type":"credit","payment_status":"succeeded","currency":"EUR","total_amount_cents":1000},
+          {"issuing_date":"2026-12-07","invoice_type":"subscription","payment_status":"failed","currency":"EUR","total_amount_cents":9900}]}
+        """;
+
+    [Fact]
+    public void Mistrals_price_is_the_last_invoice_paid_spread_over_its_months()
+    {
+        Assert.Equal(5.70, MistralProvider.ParsePaid(Invoices, Page));
+        Assert.Equal(68.43, MistralProvider.ParsePaid(Invoices, Page.Replace("ANNUAL", "MONTHLY")));
+        Assert.Null(MistralProvider.ParsePaid(Invoices, "<html>Sign in</html>"));
+        Assert.Null(MistralProvider.ParsePaid("""{"invoices":[]}""", Page));
+    }
+}
+
 public class WorthTests
 {
     [Fact]

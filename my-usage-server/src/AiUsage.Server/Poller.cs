@@ -220,6 +220,7 @@ public sealed class Poller(
                 work.Input, work.Cached, 0, 0, work.Output, work.Money > 0 ? work.Money * rate : null)).ToList(), now);
         }
         lock (_webRead) _webRead.Add(usage.AccountKey);
+        if (usage.Plan is { } plan && await MistralProvider.PaidAsync(view, cancellation) is { } paid) store.SetPaid(usage.AccountKey, plan, paid);
     }
 
     /// <summary>

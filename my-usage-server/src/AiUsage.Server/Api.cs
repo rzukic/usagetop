@@ -33,8 +33,6 @@ public static class Api
 
     public sealed record AccountBody(string? Provider, string? Name);
 
-    public sealed record PriceBody(double? Monthly);
-
     public sealed record WorkDay(
         string? Day, string? Provider, string? Model,
         long Input, long Cached, long Written, long WrittenLong, long Output, double? Usd);
@@ -157,19 +155,6 @@ public static class Api
             var kept = store.RecordWork(body.Machine!.Trim(), prices.Fill(rows), DateTimeOffset.UtcNow);
             prices.Wake();
             return Results.Json(new { kept });
-        });
-
-        // What an account actually costs. Null forgets it and falls back to the
-        // guess for its plan, which is only ever a starting point.
-        api.MapPut("/plans/price/{key}", (string key, PriceBody body, Store store) =>
-        {
-            if (body.Monthly is { } monthly && (monthly < 0 || monthly > 10_000))
-            {
-                return Results.Json(new { error = "That is not a monthly price" }, statusCode: 400);
-            }
-
-            store.SetPrice(key.Trim().ToLowerInvariant(), body.Monthly);
-            return Results.NoContent();
         });
 
         // An API key, or a whole session handed over by an app that signed in.

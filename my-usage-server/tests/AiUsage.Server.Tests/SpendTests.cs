@@ -215,6 +215,62 @@ public class SpendTests
         Assert.Equal([170, 200], Assert.Single(Of(store, At(24, 13))).Periods.Select(period => period.Given));
     }
 
+    private static void ReadOn(Store store, double minute, string plan, float left, DateTimeOffset reset) =>
+        store.Record(Make.Snapshot(Clock.Minutes(minute), Make.Ok(ProviderId.Claude, new UsageWindow("7d", left, reset)) with { Plan = plan }), ["claude"]);
+
+    [Fact]
+    public void A_plan_counts_from_the_day_it_began_and_has_a_percent_of_its_own()
+    {
+        using var temp = new TempStore();
+        using var store = temp.Open();
+        const double day = 24 * 60, week = 7 * day;
+        var second = Reset.AddDays(7);
+        ReadOn(store, 0, "Pro", 100f, Reset);
+        ReadOn(store, 60, "Pro", 50f, Reset);
+        ReadOn(store, week, "Max", 100f, second);
+        ReadOn(store, week + 60, "Max", 80f, second);
+        ReadOn(store, week + 2 * day, "Max", 60f, second); // no machine told this one
+        store.RecordWork("Mac", [Work(60, 5_000_000, 50), Work(week + 60, 10_000_000, 100)], Clock.T0);
+
+        Assert.Equal([(DateTimeOffset.UnixEpoch, "Pro"), (Clock.Minutes(week), "Max")], store.Plans("claude"));
+        var account = Assert.Single(Of(store, week + 2 * day + 1));
+        Assert.Equal([("Pro", 20.0, true), ("Max", 100.0, true)], account.Plans.Select(plan => (plan.Name, plan.Monthly!.Value, plan.Listed)));
+        Assert.Equal(100, account.Days[Day(week + 2 * day)].MoneyGuess, 0.01); // 20% at the 5 a percent of a Max, not a Pro's 1
+        Assert.Equal(["Pro", "Max"], account.Periods.Select(period => period.Plan));
+        Assert.Equal([100, 500], account.Periods.Select(period => Math.Round(period.MoneyMax!.Value)));
+        Assert.Equal([20, 100], account.Periods.Select(period => Math.Round(period.Size)));
+    }
+
+    [Fact]
+    public void A_price_told_by_the_account_wins_while_it_is_on_that_plan()
+    {
+        using var temp = new TempStore();
+        using var store = temp.Open();
+        ReadOn(store, 0, "Pro", 100f, Reset);
+        ReadOn(store, 60, "Pro", 50f, Reset);
+        store.SetPaid("claude", "Pro", 5.7);
+        Assert.Equal((5.7, false), (Assert.Single(Of(store, 61)).Plans[0].Monthly, Assert.Single(Of(store, 61)).Plans[0].Listed));
+        ReadOn(store, 70, "Max", 50f, Reset);
+        Assert.Equal([5.7, 100], Assert.Single(Of(store, 71)).Plans.Select(plan => plan.Monthly!.Value));
+        Assert.Null(store.Paid("claude", "Max"));
+    }
+
+    [Fact]
+    public void What_a_cycle_could_have_come_to_is_at_the_rate_it_went()
+    {
+        using var temp = new TempStore();
+        using var store = temp.Open();
+        Read(store, 0, ("claude", 60f, Reset)); // the history begins in the middle
+        Read(store, 60, ("claude", 40f, Reset));
+        Read(store, 7 * 24 * 60, ("claude", 100f, Reset.AddDays(7)));
+        Read(store, 7 * 24 * 60 + 60, ("claude", 60f, Reset.AddDays(7)));
+        store.RecordWork("Mac", [Work(60, 1_000_000, 20), Work(7 * 24 * 60 + 60, 4_000_000, 80)], Clock.T0);
+
+        var periods = Assert.Single(Of(store, 7 * 24 * 60 + 61)).Periods;
+        Assert.Equal((60, null), (periods[0].Share, periods[0].MoneyMax));
+        Assert.Equal((40, 200, 10_000_000), (periods[1].Share, periods[1].MoneyMax!.Value, periods[1].TokensMax!.Value));
+    }
+
     [Fact]
     public void A_budget_in_money_is_the_limit()
     {
