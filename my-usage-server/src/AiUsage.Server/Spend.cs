@@ -54,15 +54,16 @@ public sealed record SpendAccount(
 /// </summary>
 public static partial class Spend
 {
-    /// <summary>What a plan is usually sold for a month, where the account does not say what it pays.</summary>
+    /// <summary>What a plan is sold for a month in euros, tax included, where the account does not say what it pays.
+    /// Muse and Kimi are their dollar prices without tax.</summary>
     private static readonly Dictionary<string, double> ListPrices = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["claude|pro"] = 20, ["claude|max"] = 100, ["claude|max 5x"] = 100, ["claude|max 20x"] = 200, ["claude|ultra"] = 200,
-        ["chatgpt|plus"] = 20, ["chatgpt|pro"] = 200,
-        ["antigravity|google ai pro"] = 20, ["antigravity|google ai ultra"] = 100,
+        ["claude|pro"] = 21.42, ["claude|max"] = 107.10, ["claude|max 5x"] = 107.10, ["claude|max 20x"] = 214.20, ["claude|ultra"] = 214.20,
+        ["chatgpt|plus"] = 23, ["chatgpt|pro"] = 229,
+        ["antigravity|google ai pro"] = 21.99, ["antigravity|google ai ultra"] = 99.99,
         ["muse|everyday"] = 5, ["muse|high"] = 15, ["muse|power"] = 50, ["muse|maximum"] = 200,
         ["kimi|plus"] = 19, ["kimi|pro"] = 39, ["kimi|max"] = 99, ["kimi|ultra"] = 199,
-        ["mistral|pro"] = 14.99, ["mistral|education"] = 5.99,
+        ["mistral|pro"] = 17.84, ["mistral|education"] = 7.13,
     };
 
     /// <summary>Times a provider gave more than the plan has. A percent is worth that much more then.</summary>

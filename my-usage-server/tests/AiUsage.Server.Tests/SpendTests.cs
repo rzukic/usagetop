@@ -234,7 +234,7 @@ public class SpendTests
 
         Assert.Equal([(DateTimeOffset.UnixEpoch, "Pro"), (Clock.Minutes(week), "Max")], store.Plans("claude"));
         var account = Assert.Single(Of(store, week + 2 * day + 1));
-        Assert.Equal([("Pro", 20.0, true), ("Max", 100.0, true)], account.Plans.Select(plan => (plan.Name, plan.Monthly!.Value, plan.Listed)));
+        Assert.Equal([("Pro", 21.42, true), ("Max", 107.10, true)], account.Plans.Select(plan => (plan.Name, plan.Monthly!.Value, plan.Listed)));
         Assert.Equal(100, account.Days[Day(week + 2 * day)].MoneyGuess, 0.01); // 20% at the 5 a percent of a Max, not a Pro's 1
         Assert.Equal(["Pro", "Max"], account.Periods.Select(period => period.Plan));
         Assert.Equal([100, 500], account.Periods.Select(period => Math.Round(period.MoneyMax!.Value)));
@@ -251,7 +251,7 @@ public class SpendTests
         store.SetPaid("claude", "Pro", 5.7);
         Assert.Equal((5.7, false), (Assert.Single(Of(store, 61)).Plans[0].Monthly, Assert.Single(Of(store, 61)).Plans[0].Listed));
         ReadOn(store, 70, "Max", 50f, Reset);
-        Assert.Equal([5.7, 100], Assert.Single(Of(store, 71)).Plans.Select(plan => plan.Monthly!.Value));
+        Assert.Equal([5.7, 107.10], Assert.Single(Of(store, 71)).Plans.Select(plan => plan.Monthly!.Value));
         Assert.Null(store.Paid("claude", "Max"));
     }
 
