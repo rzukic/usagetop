@@ -287,7 +287,10 @@ public static partial class Spend
             {
                 var day = Date(row.Day);
                 var rate = Rate(own.Where(other => Math.Abs(other.Day.DayNumber - day.DayNumber) <= 4)) ?? (day.DayNumber > last ? latest : null) ?? usual ?? 0;
-                track.Logged[row.Day] = (row.Tokens * rate, row.Tokens);
+                // What the machines saw of that day has its own price; only the rest takes the usual one.
+                var seen = work.GetValueOrDefault((track.Provider, row.Day));
+                var part = Math.Min(seen.Tokens, row.Tokens);
+                track.Logged[row.Day] = ((part > 0 && seen.Money > 0 ? part * seen.Money / seen.Tokens : part * rate) + (row.Tokens - part) * rate, row.Tokens);
             }
         }
 
@@ -488,12 +491,12 @@ public static partial class Spend
             }
             money += moneyGuess;
             tokens += tokensGuess;
-            // Of a cycle hardly touched the rate says nothing: the usual one then.
-            var rate = gone >= 8 ? (Money: money / gone, Tokens: tokens / gone)
-                : mix(dayOf(period.Start), late).Worth is var usual ? (usual.Money, usual.Tokens) : default;
+            // All of it could have gone, however soon the next refill came: what did, and the rest at the usual rate.
+            var usual = mix(dayOf(period.Start), late).Worth;
+            var rest = Math.Max(0, given - gone);
             return new SpendPeriod(period.Start, period.End, period.Due, open, period.Used, period.Room, given,
                 budgets.Count > 0 ? BudgetOf(period) * period.Used / 100 : money, moneyGuess, tokens, tokensGuess,
-                share, !seen ? null : budgets.Count > 0 ? BudgetOf(period) * given / 100 : rate.Money * given, seen ? rate.Tokens * given : null, its, size);
+                share, !seen ? null : budgets.Count > 0 ? BudgetOf(period) * given / 100 : money + usual.Money * rest, seen ? tokens + usual.Tokens * rest : null, its, size);
         }).ToList();
 
         SpendLimit? limit = null;

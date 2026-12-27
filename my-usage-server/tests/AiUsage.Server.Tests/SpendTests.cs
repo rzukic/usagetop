@@ -177,6 +177,24 @@ public class SpendTests
     }
 
     [Fact]
+    public void A_day_the_machines_saw_has_its_own_price()
+    {
+        using var temp = new TempStore();
+        using var store = temp.Open();
+        const double day = 24 * 60;
+        Read(store, 0, ("chatgpt", 100f, Reset));
+        Read(store, 60, ("chatgpt", 80f, Reset));
+        Read(store, day + 60, ("chatgpt", 60f, Reset));
+        var first = DateOnly.FromDateTime(Clock.T0.UtcDateTime);
+        store.RecordAccountTokens("chatgpt", new Dictionary<DateOnly, long> { [first] = 10_000_000, [first.AddDays(1)] = 40_000_000 });
+        // A dear model on the first, a cheap one on the next.
+        store.RecordWork("Mac", [Work(60, 10_000_000, 20, "chatgpt"), Work(day + 60, 40_000_000, 10, "chatgpt")], Clock.T0);
+
+        var account = Assert.Single(Of(store, 3 * day));
+        Assert.Equal((20, 10), (account.Days[Day(60)].Money, account.Days[Day(day + 60)].Money));
+    }
+
+    [Fact]
     public void The_providers_own_count_running_behind_today_is_filled_up()
     {
         using var temp = new TempStore();
@@ -256,7 +274,7 @@ public class SpendTests
     }
 
     [Fact]
-    public void What_a_cycle_could_have_come_to_is_at_the_rate_it_went()
+    public void What_a_cycle_could_have_come_to_is_what_went_and_the_rest_at_the_usual_rate()
     {
         using var temp = new TempStore();
         using var store = temp.Open();
@@ -268,7 +286,8 @@ public class SpendTests
 
         var periods = Assert.Single(Of(store, 7 * 24 * 60 + 61)).Periods;
         Assert.Equal((60, null), (periods[0].Share, periods[0].MoneyMax));
-        Assert.Equal((40, 200, 10_000_000), (periods[1].Share, periods[1].MoneyMax!.Value, periods[1].TokensMax!.Value));
+        // 80 went; the other 60% at what a percent usually is, 100 for 60%.
+        Assert.Equal((40, 180, 9_000_000), (periods[1].Share, periods[1].MoneyMax!.Value, periods[1].TokensMax!.Value));
     }
 
     [Fact]

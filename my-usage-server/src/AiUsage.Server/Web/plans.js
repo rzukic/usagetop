@@ -301,6 +301,15 @@ function stoppedFor(accounts, from, to) {
 /** How many plain limits a cycle gave, when it was not one: "2×". */
 const times = period => (period.given >= 105 ? +(period.given / 100).toFixed(1) + '×' : '');
 
+/** How many days a cycle lasted when it was refilled well before it was due, else null. */
+function early(account, period) {
+  const next = account.periods[account.periods.indexOf(period) + 1];
+  if (period.open || !next || next.start - period.end > DAY / 4 || period.due - period.end < DAY / 2) return null;
+  return Math.max(1, Math.round((period.end - period.start) / DAY));
+}
+
+const inDays = count => count + (count === 1 ? ' day' : ' days');
+
 /** One column a cycle, as tall as what it gave next to the others, filled as far as it went. */
 function cyclesChart(account, periods) {
   const { unit } = view;
@@ -316,8 +325,10 @@ function cyclesChart(account, periods) {
       if (wide > 30) root.append(svg('text', { class: 'axis now', x, y: base - tall - 6 }, Math.round(period.share) + '%'));
       if (times(period) && wide > 60) root.append(svg('text', { class: 'axis', x: x + wide, y: base - tall - 6, 'text-anchor': 'end' }, times(period)));
       const last = index === count - 1 && count > 1 && wide < 44;
-      if (index === 0 || index === count - 1 || wide > 60) {
-        root.append(svg('text', { class: 'axis', x: last ? x + wide : x, y: height - 4, 'text-anchor': last ? 'end' : 'start' }, dayFormat.format(period.start)));
+      const dated = index === 0 || index === count - 1 || wide > 60, short = early(account, period);
+      if (short && !dated && wide > 20) root.append(svg('text', { class: 'axis', x, y: height - 4 }, short + 'd'));
+      if (dated) {
+        root.append(svg('text', { class: 'axis', x: last ? x + wide : x, y: height - 4, 'text-anchor': last ? 'end' : 'start' }, dayFormat.format(period.start) + (short && wide > 72 ? `, ${short}d` : '')));
       }
     });
     root.setAttribute('aria-label', `${account.name}, percent of the limit used per cycle`);
@@ -326,6 +337,7 @@ function cyclesChart(account, periods) {
       if (!period) return null;
       const guessed = period[unit + 'Guess'] > period[unit] * 0.05 ? '~' : '';
       return { column: index, from: index * (wide + gap), to: index * (wide + gap) + wide, content: [el('b', null, `${dayFormat.format(period.start)} to ${period.open ? 'now' : dayFormat.format(period.end)}`),
+        early(account, period) && ` (${inDays(early(account, period))})`,
         (period.plan && period.plan !== account.plan ? ` ${planName(period.plan)},` : '') + ` ${Math.round(period.share)}%` + (times(period) && ' of ' + times(period))
         + (period[unit] != null ? `, ${guessed}${show(period[unit], unit)}` : ''),
         period[unit + 'Max'] != null && el('span', 'most', ` / ~${show(period[unit + 'Max'], unit)}`)].filter(Boolean) };
@@ -390,6 +402,12 @@ function numbers(account, range) {
       account.full.tokens != null && '~' + tokens(account.full.tokens));
     const by = [...account.full.models.map(modelName), ...(account.full.factor !== 1 ? [account.full.factor + '×'] : [])];
     if (by.length) list.append(el('div', 'by', el('dt'), el('dd', null, el('span', null, by.join(', ')))));
+  }
+  // Where most were refilled early, how long one really lasts.
+  const over = account.periods.filter(period => !period.open && overlap(period.start, period.end, from, to) > 0);
+  if (over.length > 2 && over.filter(period => early(account, period)).length >= over.length / 2) {
+    const lengths = over.map(period => period.end - period.start).sort((a, b) => a - b);
+    line('Resets', false, 'every ~' + inDays(Math.max(1, Math.round(lengths[lengths.length >> 1] / DAY))));
   }
   if (!account.periods.some(period => period.money != null)) {
     const seen = account.periods.filter(period => overlap(period.start, period.end, from, to) > 0);
