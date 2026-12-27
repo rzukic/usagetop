@@ -16,6 +16,7 @@ public sealed class UsageRepository
     private readonly Credentials _credentials;
     private readonly UsageHistory _history;
     private readonly UsageFetcher _fetcher = new();
+    private readonly TokenReport _tokens = new(AppPaths.Tokens);
     private Snapshot? _cached;
     private Task<Snapshot>? _inFlight;
     private DateTimeOffset _syncedAt = DateTimeOffset.MinValue;
@@ -202,6 +203,7 @@ public sealed class UsageRepository
             _serverSynced = url;
             _serverSyncedTo = state.ServerTime;
             KeepHidden(url, state.HiddenLimits);
+            _tokens.Nudge(url, _credentials.ServerToken(), DateTimeOffset.UtcNow);
             ServerProblem = null;
             ServerNeedsUser = false;
             return state.Snapshot;

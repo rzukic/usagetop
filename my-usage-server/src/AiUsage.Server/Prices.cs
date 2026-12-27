@@ -108,12 +108,20 @@ public sealed class Prices(Store store, HttpClient http, ILogger<Prices> logger)
     {
         var name = model.Split('[')[0].Trim().ToLowerInvariant();
         if (name.Length > 9 && name[^9] == '-' && name[^8..].All(char.IsAsciiDigit)) name = name[..^9];
-        return table.GetValueOrDefault(name);
+        // Then without how hard it was told to think: "gemini-4-hydrogen-tiered-high".
+        while (true)
+        {
+            if (table.TryGetValue(name, out var price)) return price;
+            var cut = name.LastIndexOf('-');
+            if (cut < 0 || name[(cut + 1)..] is not ("minimal" or "low" or "medium" or "high" or "xhigh" or "tiered" or "trial" or "n")) return null;
+            name = name[..cut];
+        }
     }
 
     internal static IReadOnlyDictionary<string, ModelPrice> Parse(JsonElement root)
     {
         var table = new Dictionary<string, ModelPrice>(StringComparer.Ordinal);
+        static string Own(string name) => name[(name.LastIndexOf('/') + 1)..].ToLowerInvariant();
         // A name without a prefix is the vendor's own price and wins over a reseller's.
         foreach (var bare in new[] { true, false })
         {
@@ -127,12 +135,22 @@ public sealed class Prices(Store store, HttpClient http, ILogger<Prices> logger)
                 var output = Per("output_cost_per_token", 0);
                 if (input <= 0 || output <= 0) continue;
                 var written = Per("cache_creation_input_token_cost", input);
-                table.TryAdd(entry.Name[(entry.Name.LastIndexOf('/') + 1)..].ToLowerInvariant(), new ModelPrice(
+                table.TryAdd(Own(entry.Name), new ModelPrice(
                     input,
                     Per("cache_read_input_token_cost", input),
                     written,
                     Per("cache_creation_input_token_cost_above_1hr", written),
                     output));
+            }
+        }
+
+        // Some are only another name for one with a price.
+        foreach (var entry in root.EnumerateObject())
+        {
+            if (entry.Value.ValueKind == JsonValueKind.Object && entry.Value.TryGetProperty("alias_of", out var other)
+                && other.ValueKind == JsonValueKind.String && table.TryGetValue(Own(other.GetString()!), out var price))
+            {
+                table.TryAdd(Own(entry.Name), price);
             }
         }
         return table;

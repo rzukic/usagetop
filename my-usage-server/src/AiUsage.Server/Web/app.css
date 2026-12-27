@@ -261,7 +261,6 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 .dialog-body h2 { font-size: 17px; font-weight: 600; }
 
 .account { padding: 12px 0; border-top: 1px solid var(--hairline); }
-#machines-title { margin: 22px 0 10px; font-size: 14px; font-weight: 600; }
 .account-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
 .account-head h3 { font-weight: 600; }
 .account-head .quiet { flex: 1; font-size: 14px; white-space: nowrap; }

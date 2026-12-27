@@ -94,6 +94,12 @@ A server is worth it once you use more than one device: the phone and the PC
 show the same history, nothing has to be awake to record it, and each sign-in
 lives in one place. It is one container:
 
+With a server set, the Mac, Windows and Linux apps also tell it once an hour how
+many tokens the coding agents on that machine used, by day, provider and model,
+from the logs Claude Code, Codex, Antigravity, Muse and Kimi Code keep there. The
+server's History page is made of that. No prompts, files or project names leave
+the machine, and without a server the logs are not read at all.
+
 ```sh
 docker run -d --name usagetop -p 8377:8377 -v usagetop-data:/data \
   ghcr.io/rzukic/usagetop-server

@@ -432,6 +432,28 @@ public static class ServerClient
         return Parsed(() => ParseHidden(response.Body));
     }
 
+    /// <summary>
+    /// This machine's token totals, a row for each day, provider and model. None at
+    /// all only asks whether the server takes them: one from before 1.7 does not.
+    /// </summary>
+    public static Task SendWorkAsync(
+        string url,
+        string? token,
+        string machine,
+        IReadOnlyList<Logs.AgentTokens> rows,
+        CancellationToken cancellation = default) =>
+        SendAsync(() => Http.PutJsonAsync($"{url}/api/work", Headers(token), WorkBody(machine, rows), cancellation));
+
+    internal static string WorkBody(string machine, IReadOnlyList<Logs.AgentTokens> rows) => JsonSerializer.Serialize(new
+    {
+        machine = machine[..Math.Min(machine.Length, 60)],
+        days = rows.Where(row => row.Model.Length is > 0 and <= 100).Select(row => new
+        {
+            day = row.Day, provider = row.Provider, model = row.Model,
+            input = row.Input, cached = row.Cached, written = row.Written, writtenLong = row.WrittenLong, output = row.Output,
+        }),
+    });
+
     internal static IReadOnlyList<string> ParseHidden(string json) =>
         JsonNode.Parse(json) is JsonArray array ? ServerState.Strings(array) : throw new FormatException("Not a JSON array");
 

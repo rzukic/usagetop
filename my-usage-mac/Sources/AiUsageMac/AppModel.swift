@@ -204,6 +204,8 @@ final class AppModel {
     /// one it asks the providers itself (`LocalSource`).
     var usesServer: Bool { settings.baseURL != nil }
 
+    private let tokens = TokenReport()
+
     /// Where readings and accounts come from: the server, or this Mac.
     var backend: any UsageBackend {
         if let url = settings.baseURL { return ServerClient(baseURL: url, token: settings.token) }
@@ -273,6 +275,7 @@ final class AppModel {
             apply(state)
             recentSeries = (recent ?? [:]).mapValues(SeriesPoint.decode)
             problem = state.snapshot == nil ? "No reading yet" : nil
+            if let server = client as? ServerClient { Task { await tokens.nudge(server) } }
         } catch {
             guard started == epoch, !isDemo else { return }
             problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription

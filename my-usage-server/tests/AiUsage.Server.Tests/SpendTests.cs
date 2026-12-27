@@ -343,29 +343,6 @@ public class SpendTests
         Assert.Equal([900L, 100L], store.Work().Select(pair => pair.Row.Tokens).ToArray());
     }
 
-    private const string Answer = """
-        [{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success","value":{"buckets":[
-          {"day":"2026-12-26","provider":"claude","model":"claude-opus-5-6","sourcePath":"/a","totals":{"uncachedInputTokens":1,"cachedInputTokens":20,"cacheCreationTokens":3,"outputTokens":4,"reasoningTokens":2},"costUsd":1.5,"costSource":"modelPriced"},
-          {"day":"2026-12-26","provider":"claude","model":"claude-opus-5-6","sourcePath":"/b","totals":{"uncachedInputTokens":10,"cachedInputTokens":0,"cacheCreationTokens":0,"outputTokens":0},"costUsd":0.5,"costSource":"modelPriced"},
-          {"day":"2026-12-26","provider":"codex","model":"new","totals":{"uncachedInputTokens":7},"costUsd":0,"costSource":"unpriced"},
-          {"day":"2026-12-26","provider":"grok","model":"x","totals":{"uncachedInputTokens":7},"costUsd":0,"costSource":"unpriced"}]}}}]
-        """;
-
-    [Fact]
-    public void T3s_answer_is_a_row_for_each_day_provider_and_model()
-    {
-        var rows = T3.Parse(Answer)!;
-        Assert.Equal(2, rows.Count);
-        Assert.Equal(new WorkRow("2026-12-26", "claude", "claude-opus-5-6", 11, 20, 3, 0, 4, 2), rows[0]);
-        Assert.Equal(("chatgpt", 7L, null), (rows[1].Provider, rows[1].Tokens, rows[1].Usd));
-    }
-
-    [Theory]
-    [InlineData("{\"_tag\":\"Exit\",\"requestId\":\"1\",\"exit\":{\"_tag\":\"Failure\",\"cause\":[]}}")]
-    [InlineData("{\"_tag\":\"Exit\"}")]
-    [InlineData("nonsense")]
-    public void A_failure_of_T3s_is_no_answer(string answer) => Assert.Null(T3.Parse(answer));
-
     [Fact]
     public void An_account_says_which_models_it_was()
     {
@@ -382,22 +359,33 @@ public class SpendTests
     }
 
     [Fact]
-    public void Machines_are_kept_by_name_and_sealed()
+    public void A_report_with_anything_odd_in_it_is_refused_whole()
     {
-        var credentials = Credentials.InMemory(new Plain());
-        credentials.SetT3Machine(new("Mac", "https://a", "k1", "UTC"));
-        credentials.SetT3Machine(new("PC", "https://b", "k2", "UTC"));
-        credentials.SetT3Machine(new("Mac", "https://a", "k3", "UTC"));
-        Assert.Equal(["k2", "k3"], credentials.T3Machines().Select(machine => machine.Key));
-        Assert.True(credentials.RemoveT3Machine("PC"));
-        Assert.False(credentials.RemoveT3Machine("PC"));
-        Assert.Single(credentials.T3Machines());
+        Api.WorkDay Good() => new("2026-12-26", "claude", "claude-opus-5-6", 1, 2, 3, 0, 4, null);
+        Assert.Equal(10, Assert.Single(Api.WorkRows(new("Mac", [Good()])).Rows!).Tokens);
+
+        Assert.Null(Api.WorkRows(new(" ", [Good()])).Rows);
+        Assert.Null(Api.WorkRows(new("Mac", null)).Rows);
+        foreach (var bad in new[]
+        {
+            Good() with { Day = "26.12.2026" }, Good() with { Provider = "nobody" }, Good() with { Model = "" },
+            Good() with { Input = -1 }, Good() with { WrittenLong = 9 }, Good() with { Usd = -1 },
+        })
+        {
+            Assert.Equal("Not a day's total: number 2", Api.WorkRows(new("Mac", [Good(), bad])).Wrong);
+        }
     }
 
-    private sealed class Plain : ISecretSealer
+    [Fact]
+    public void A_price_is_found_through_another_name_and_without_the_effort()
     {
-        public string Seal(string value) => value;
-        public string? Unseal(string value) => value;
+        using var document = JsonDocument.Parse(
+            """{ "gemini/gemini-4-helium": { "alias_of": "gemini/gemini-helium" }, "gemini/gemini-helium": { "input_cost_per_token": 1.5e-6, "output_cost_per_token": 7.5e-6 } }""");
+        var table = Prices.Parse(document.RootElement);
+        Assert.Equal(1.5, Prices.Find(table, "gemini-4-helium")!.Input, 0.0001);
+        Assert.NotNull(Prices.Find(table, "gemini-4-helium-tiered-high"));
+        Assert.Null(Prices.Find(table, "gemini-4-high-helium"));
+        Assert.Null(Prices.Find(table, "high"));
     }
 
     [Fact]

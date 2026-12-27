@@ -1157,66 +1157,7 @@ function buildAddTile() {
   return card;
 }
 
-/** The machines whose T3 Code the server asks for tokens and models, and the form for another. */
-async function loadMachines() {
-  const host = $('machines');
-  const machines = await api('GET', '/machines');
-  const rows = machines.map(machine => {
-    const row = el('div', 'account');
-    const head = el('div', 'account-head');
-    const status = machine.state === 'read' || (machine.state === 'waiting' && machine.at) ? 'Read ' + ago(new Date(machine.at).toISOString())
-      : machine.state === 'refused' ? 'Key ended' : machine.state === 'waiting' ? 'Waiting'
-      : machine.at ? 'Off, read ' + ago(new Date(machine.at).toISOString()) : 'Off';
-    const remove = el('button', 'link', 'Remove');
-    remove.type = 'button';
-    remove.setAttribute('aria-label', 'Remove ' + machine.name);
-    remove.addEventListener('click', async () => {
-      if (!confirm(`Remove ${machine.name}?`)) return;
-      await api('DELETE', '/machines/' + encodeURIComponent(machine.name)).catch(() => {});
-      loadMachines();
-    });
-    head.append(el('h3', null, machine.name), el('span', 'quiet', status), remove);
-    row.append(head);
-    return row;
-  });
-
-  const form = el('form', 'add-form');
-  const field = (name, secret) => {
-    const input = el('input');
-    input.type = secret ? 'password' : 'text';
-    input.placeholder = name;
-    input.setAttribute('aria-label', 'Machine: ' + name.toLowerCase());
-    input.autocomplete = 'off';
-    input.spellcheck = false;
-    input.required = true;
-    return input;
-  };
-  const [name, url, key] = [field('Name'), field('T3 address'), field('Key', true)];
-  const add = el('button', 'btn', 'Add');
-  add.type = 'submit';
-  form.append(name, url, key, add);
-  const problem = el('p', 'problem');
-  problem.setAttribute('role', 'alert');
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    add.disabled = true;
-    problem.textContent = '';
-    try {
-      await api('POST', '/machines', { name: name.value, url: url.value, key: key.value, zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
-      await loadMachines();
-    } catch (failure) {
-      if (failure instanceof Unauthorized) showGate(failure.message);
-      else problem.textContent = failure.message;
-    }
-    add.disabled = false;
-  });
-  const last = el('div', 'account');
-  last.append(form, problem);
-  host.replaceChildren(...rows, last);
-}
-
 async function loadCredentials() {
-  loadMachines().catch(() => {});
   let accounts;
   try {
     accounts = await api('GET', '/credentials');

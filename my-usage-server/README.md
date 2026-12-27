@@ -63,18 +63,12 @@ mostly say only how many percent of a limit went; tokens come from two places:
   what its budget is worth in money, and its website tells the tokens of every day
   and model: sign in on admin.mistral.ai and give the value of its `ory_session_…`
   cookie under **Website login** in Accounts. An API key is not told those.
-- **T3 Code on your machines.** Claude, Antigravity and Muse tell a server only
-  percentages. T3 Code knows the tokens of every day and model, and the server asks
-  it for them, every twenty minutes, over the address T3 Connect gives a machine.
-  Nothing is installed or run on the machine for it, and one that was off is caught
-  up on for three months. In Accounts, under **Machines**, give its address
-  (`https://….t3coderelay.com`) and a key made there once with
-
-  ```
-  t3 auth session issue --scope diagnostics:read --ttl 365d --label usagetop --token-only
-  ```
-
-  That key reads usage and diagnostics, no threads and no files.
+- **The app on your machines.** Claude, Antigravity, Muse and Kimi tell a server only
+  percentages. The Mac, Windows and Linux apps find the tokens in the logs Claude
+  Code, Codex, Antigravity, Muse and Kimi Code keep on the machine, and tell them to
+  the server they are connected to once an hour: a total for each day, provider and
+  model, and the machine's name. No prompts, files or project names. There is
+  nothing to set up, and a machine that was off is caught up on.
 
 One percent of a limit is worth the tokens that went divided by the percent they
 took, and a hundred of those is the limit: an estimate, which also moves with the
@@ -314,9 +308,7 @@ Every `/api` call needs `Authorization: Bearer <token>`.
 | `GET /api/state?since=<epoch ms>` | The same, with only the readings after that moment |
 | `GET /api/snapshot` | The latest snapshot alone |
 | `GET /api/spend?tz=Europe/Vienna` | Per account: what went and what could have, per cycle and per day, in money and tokens; when it was at a limit |
-| `GET /api/machines` | The machines asked for tokens and models: name, state, last answer |
-| `POST /api/machines` | `{ "name", "url", "key", "zone" }`; asked once before it is kept |
-| `DELETE /api/machines/{name}` | Stops asking it; its totals stay |
+| `PUT /api/work` | `{ "machine": "Mac", "days": [{ day, provider, model, input, cached, written, writtenLong, output, usd? }] }`, a machine's daily totals from the app on it. A day sent again replaces the old one unless it is smaller |
 | `PUT /api/plans/price/{account}` | `{ "monthly": 100 }` sets what a plan costs; `null` goes back to the list price |
 | `POST /api/refresh` | Asks every provider now, returns the snapshot |
 | `GET /api/credentials` | Every account added: `key`, `provider`, `name`, `displayName`, `removable` (always true now), `configured`, `renews`; never the tokens |

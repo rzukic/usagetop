@@ -485,20 +485,6 @@ public sealed class Store : IDisposable
         }
     }
 
-    /// <summary>When a machine last told its totals; null before the first time.</summary>
-    public DateTimeOffset? ReadAt(string machine) =>
-        long.TryParse(Get("read:" + machine), out var at) ? DateTimeOffset.FromUnixTimeMilliseconds(at) : null;
-
-    public void SetReadAt(string machine, DateTimeOffset now)
-    {
-        lock (_gate)
-        {
-            using var transaction = _connection.BeginTransaction();
-            Put("read:" + machine, now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture), transaction);
-            transaction.Commit();
-        }
-    }
-
     public void RecordAccountTokens(string account, IReadOnlyDictionary<DateOnly, long> days)
     {
         lock (_gate)

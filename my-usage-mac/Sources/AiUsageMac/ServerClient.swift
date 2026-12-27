@@ -155,6 +155,18 @@ struct ServerClient: Sendable {
         return try decode(Status.self, from: await call("signin/\(escape(key))/status", method: "GET")).status
     }
 
+    // MARK: Tokens
+
+    /// This Mac's token totals, a row for each day, provider and model. None at all
+    /// only asks whether the server takes them: one from before 1.7 does not.
+    func sendWork(machine: String, _ rows: [AgentTokens]) async throws {
+        let days: [[String: Any]] = rows.filter { (1...100).contains($0.model.count) }.map {
+            ["day": $0.day, "provider": $0.provider, "model": $0.model, "input": $0.input, "cached": $0.cached,
+             "written": $0.written, "writtenLong": $0.writtenLong, "output": $0.output]
+        }
+        _ = try await call("work", method: "PUT", body: ["machine": machine, "days": days])
+    }
+
     // MARK: Plumbing
 
     private func escape(_ key: String) -> String {

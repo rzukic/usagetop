@@ -2,9 +2,6 @@ using System.Text.Json;
 
 namespace AiUsage.Data;
 
-/// <summary>A machine whose T3 Code is asked what its coding agents went through. The zone is the one its days are cut in.</summary>
-public sealed record T3Machine(string Name, string Url, string Key, string Zone);
-
 /// <summary>
 /// Token storage. Every value is sealed before it reaches the disk, by whatever
 /// <see cref="ISecretSealer"/> suits the machine: DPAPI in the Windows app, AES
@@ -25,7 +22,6 @@ public sealed class Credentials
     private const string KeyServerUrl = "server_url";
     private const string KeyServerToken = "server_token";
     private const string KeyAccounts = "accounts";
-    private const string KeyT3Machines = "t3_machines";
 
     /// <summary>The file and what is in it, shared by every account's view.</summary>
     private sealed class Vault(string? path, ISecretSealer sealer)
@@ -206,34 +202,6 @@ public sealed class Credentials
             Put(values, KeyServerUrl, url?.Trim());
             Put(values, KeyServerToken, string.IsNullOrWhiteSpace(url) ? null : token?.Trim());
         });
-    }
-
-    // ---- Machines (one list per file) ----------------------------------------
-
-    public IReadOnlyList<T3Machine> T3Machines()
-    {
-        try { return Get(KeyT3Machines) is { } json ? JsonSerializer.Deserialize<List<T3Machine>>(json) ?? [] : []; }
-        catch (JsonException) { return []; }
-    }
-
-    /// <summary>Adds a machine, or replaces the one of that name.</summary>
-    public void SetT3Machine(T3Machine machine)
-    {
-        lock (_vault.Gate)
-        {
-            Set(KeyT3Machines, JsonSerializer.Serialize(T3Machines().Where(other => other.Name != machine.Name).Append(machine)));
-        }
-    }
-
-    public bool RemoveT3Machine(string name)
-    {
-        lock (_vault.Gate)
-        {
-            var left = T3Machines().Where(machine => machine.Name != name).ToList();
-            if (left.Count == T3Machines().Count) return false;
-            Set(KeyT3Machines, left.Count > 0 ? JsonSerializer.Serialize(left) : null);
-            return true;
-        }
     }
 
     // ---- Accounts (one list per file) ----------------------------------------

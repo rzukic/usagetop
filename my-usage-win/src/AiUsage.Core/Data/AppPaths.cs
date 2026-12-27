@@ -16,6 +16,9 @@ public static class AppPaths
 
     public static string Snapshot => Path.Combine(Root, "snapshot.json");
 
+    /// <summary>Up to when which server knows this machine's tokens.</summary>
+    public static string Tokens => Path.Combine(Root, "tokens.json");
+
     public static string Log => Path.Combine(Root, "ai-usage.log");
 
     public static void Ensure() => Directory.CreateDirectory(Root);

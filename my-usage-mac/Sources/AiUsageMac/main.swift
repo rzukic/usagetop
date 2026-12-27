@@ -30,6 +30,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        // `--agent-logs`: prints what the coding agents' logs on this Mac add up
+        // to, a line for each day, provider and model, and quits.
+        if CommandLine.arguments.contains("--agent-logs") {
+            for row in AgentLogs.read(since: Date(timeIntervalSince1970: 0)) {
+                print(row.day, row.provider, row.model, row.total, row.input, row.cached, row.written, row.writtenLong, row.output)
+            }
+            exit(0)
+        }
+
         let model = AppModel()
         // Not while drawing screenshots: those runs quit by themselves.
         let drawing = CommandLine.arguments.contains("--snapshot") || CommandLine.arguments.contains("--showcase")
