@@ -405,7 +405,7 @@ function modelList(account, range) {
 
 function planRow(account, range) {
   const periods = account.periods.filter(period => (period.open ? data.now : period.end) > range.from);
-  const name = el('span', 'name', el('i', 'dot p-' + account.provider), providerMark(account.provider, 18), el('b', null, account.name),
+  const name = el('span', 'name', providerMark(account.provider, 18), el('b', null, account.name),
     account.plan && el('span', 'quiet', account.plan.replace(/^Google AI /, '')));
   const cycles = periods.length ? cyclesChart(account, periods) : el('span');
   const who = el('div', 'plan-who', name, priceField(account),

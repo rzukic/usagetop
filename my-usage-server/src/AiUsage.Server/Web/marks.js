@@ -1,8 +1,8 @@
 'use strict';
 
-// The provider marks, the same 24x24 vectors the apps draw. They are drawn in
-// the text colour, like the apps draw them: the interface has no hue of its own,
-// and a mark is there to be recognised, not to decorate.
+// The provider marks, the same 24x24 vectors the apps draw, in the colours each
+// provider gives its own. OpenAI's has none: it is black on light and white on
+// dark, as the text is.
 //
 // Kept in its own file because both pages draw marks and neither should carry
 // five kilobytes of path data it may not use.
@@ -18,21 +18,61 @@ const PROVIDER_MARKS = {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+/**
+ * How a mark is painted, layer over layer: a colour, or stops of a gradient, for
+ * the whole mark or for the piece of it given as a path.
+ */
+const MARK_PAINT = {
+  claude: [{ fill: '#d97757' }],
+  chatgpt: [{ fill: 'currentColor' }],
+  mistral: [
+    { fill: '#ffd700', path: 'M3.43 3.43h3.427v3.428H3.43zM17.143 3.43h3.427v3.428h-3.427z' },
+    { fill: '#ffaf00', path: 'M3.43 6.857h6.856v3.429H3.43zM13.714 6.857h6.856v3.429h-6.856z' },
+    { fill: '#ff8205', path: 'M3.43 10.286h17.14v3.428H3.43z' },
+    { fill: '#fa500f', path: 'M3.43 13.714h3.427v3.429H3.43zM10.286 13.714h3.428v3.429h-3.428zM17.143 13.714h3.427v3.429h-3.427z' },
+    { fill: '#e10500', path: 'M0 17.143h10.286v3.428H0zM13.714 17.143H24v3.428H13.714z' },
+  ],
+  kimi: [
+    { fill: 'currentColor', path: 'M9.41 13.388l8.447-8.377c.16-.16.07-.471-.14-.471h-4.55s-.1.02-.14.06l-9.099 9.029c-.14.14-.35.02-.35-.21V4.81c0-.15-.1-.27-.221-.27H.22c-.12 0-.22.12-.22.27v18.57c0 .15.1.27.22.27h3.137c.12 0 .22-.12.22-.27v-3.79c0-.08.03-.16.08-.21l2.826-2.796c.07-.07.16-.08.241-.03l7.546 5.551a8.9 8.9 0 0 0 4.018 1.493c.12.01.23-.11.23-.27V19.76c0-.14-.08-.25-.19-.26a5.8 5.8 0 0 1-2.355-.942l-6.533-4.73c-.14-.09-.15-.32-.03-.441' },
+    { fill: '#1783ff', path: 'M21.765.351C22.998.351 24 1.353 24 2.586S22.998 4.82 21.765 4.82h-1.974c-.15 0-.26-.12-.26-.26V2.586A2.237 2.237 0 0 1 21.765.35' },
+  ],
+  muse: [{ linear: [['0', '#0064e1'], ['0.4', '#0064e1'], ['0.83', '#0073ee'], ['1', '#0082fb']] }],
+  antigravity: [
+    { fill: '#3186ff' },
+    { radial: [4.5, 8.5, 7], stops: [['0', '#00b95c'], ['1', '#00b95c', '0']] },
+    { radial: [8, 4, 7.5], stops: [['0.2', '#fbbc04'], ['1', '#fbbc04', '0']] },
+    { radial: [15.5, 3.2, 8], stops: [['0.3', '#fc413d'], ['1', '#fc413d', '0']] },
+  ],
+};
+
+let markCount = 0;
+
+function markPart(tag, attributes, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  node.append(...children);
+  return node;
+}
+
 /** A provider's mark as an SVG element, or null for a key nobody knows. */
 function providerMark(key, size) {
   const path = PROVIDER_MARKS[key];
   if (!path) return null;
 
-  const root = document.createElementNS(SVG_NS, 'svg');
-  root.setAttribute('viewBox', '0 0 24 24');
-  root.setAttribute('width', String(size || 13));
-  root.setAttribute('height', String(size || 13));
-  root.setAttribute('class', 'mark');
-  root.setAttribute('aria-hidden', 'true');
-
-  const shape = document.createElementNS(SVG_NS, 'path');
-  shape.setAttribute('d', path);
-  shape.setAttribute('fill', 'currentColor');
-  root.append(shape);
+  const root = markPart('svg', { viewBox: '0 0 24 24', width: size || 13, height: size || 13, class: 'mark', 'aria-hidden': 'true' });
+  for (const layer of MARK_PAINT[key] || [{ fill: 'currentColor' }]) {
+    let { fill } = layer;
+    if (!fill) {
+      // Gradients are found by an id, which has to be this mark's own on a page of several.
+      const id = `mark-${++markCount}`;
+      const stops = (layer.stops || layer.linear).map(([offset, colour, opacity]) =>
+        markPart('stop', { offset, 'stop-color': colour, 'stop-opacity': opacity || '1' }));
+      const [cx, cy, r] = layer.radial || [];
+      root.append(markPart(layer.radial ? 'radialGradient' : 'linearGradient',
+        layer.radial ? { id, gradientUnits: 'userSpaceOnUse', cx, cy, r } : { id }, ...stops));
+      fill = `url(#${id})`;
+    }
+    root.append(markPart('path', { d: layer.path || path, fill }));
+  }
   return root;
 }

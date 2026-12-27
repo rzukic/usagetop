@@ -1,4 +1,5 @@
-/* Neutral surfaces and one ink, light or dark as page.js says. A hue means a
+/* Neutral surfaces and one ink, light or dark as page.js says. A provider's marks,
+   lines and bars have its own colour (--tone); in words and numbers a hue is a
    warning and nothing else: amber runs out before it resets, red is empty. */
 :root {
   color-scheme: light;
@@ -282,12 +283,15 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 .switches { display: flex; flex-wrap: wrap; gap: 8px; }
 .chart.spending { height: 290px; }
 
-.p-claude { --tone: #cc5f3b; }
-.p-antigravity { --tone: #6a5acd; }
-.p-chatgpt { --tone: #1f9e78; }
-.p-muse { --tone: #2a78d6; }
-.p-mistral { --tone: #b97a00; }
-.p-kimi { --tone: #656561; }
+/* The provider's colour, near its mark's; checked to be told apart, also colour blind. */
+.p-claude { --tone: #c9552f; }
+.p-antigravity { --tone: #3f8cff; }
+.p-chatgpt { --tone: #2f2f2d; }
+.p-muse { --tone: #0b49b0; }
+.p-mistral { --tone: #e0ac00; }
+.p-kimi { --tone: #8b8a86; }
+/* What is a subscription's own on the main page is drawn in it. */
+.sub, .only { --data: var(--tone); }
 .chart .spend { fill: var(--tone); }
 .chart .guess { fill: var(--tone); fill-opacity: 0.38; }
 .chart .room { fill: color-mix(in srgb, var(--text-3) 10%, transparent); stroke: var(--text-3); stroke-width: 1.2; }
@@ -337,12 +341,12 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 .models dt { color: var(--text-2); }
 .models dd { font-weight: 500; }
 
-:root[data-theme="dark"] .p-claude { --tone: #de7a58; }
-:root[data-theme="dark"] .p-antigravity { --tone: #8573e6; }
-:root[data-theme="dark"] .p-chatgpt { --tone: #199e70; }
-:root[data-theme="dark"] .p-muse { --tone: #3987e5; }
-:root[data-theme="dark"] .p-mistral { --tone: #c98500; }
-:root[data-theme="dark"] .p-kimi { --tone: #92918e; }
+:root[data-theme="dark"] .p-claude { --tone: #d97757; }
+:root[data-theme="dark"] .p-antigravity { --tone: #4c94ff; }
+:root[data-theme="dark"] .p-chatgpt { --tone: #e6e6e2; }
+:root[data-theme="dark"] .p-muse { --tone: #1f5fd6; }
+:root[data-theme="dark"] .p-mistral { --tone: #ffcf1f; }
+:root[data-theme="dark"] .p-kimi { --tone: #7f7e7a; }
 
 /* ---- Phone ---- */
 

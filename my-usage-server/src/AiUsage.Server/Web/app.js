@@ -830,7 +830,7 @@ const ageTag = usage => (usage.stale ? el('span', 'age', `${span(Date.now() - Da
 // ---- The page -------------------------------------------------------------------
 
 function subscriptionRow(sub, subs) {
-  const row = el('li', 'sub');
+  const row = el('li', 'sub p-' + sub.usage.id);
   const name = el('span', 'name');
   name.append(providerMark(sub.usage.id, 18) || '', el('b', null, sub.name));
 
@@ -923,7 +923,7 @@ function averageBlock(average) {
 
 /** The only subscription there is: no average and no list, just all of it. */
 function onlyBlock(sub, subs) {
-  const block = el('section', 'hero only');
+  const block = el('section', 'hero only p-' + sub.usage.id);
   block.setAttribute('aria-label', sub.name);
   const name = el('div', 'name');
   name.append(providerMark(sub.usage.id, 18) || '', el('b', null, sub.name));
