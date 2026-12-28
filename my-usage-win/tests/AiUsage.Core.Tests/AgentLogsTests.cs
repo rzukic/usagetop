@@ -83,12 +83,46 @@ public class AgentLogsTests : IDisposable
     }
 
     [Fact]
-    public void A_new_server_is_told_everything_and_a_known_one_the_last_days()
+    public void Codex_prefers_token_usage_record_and_deduplicates_t3_samples()
+    {
+        static string Rec(string id, int inp, int cached, int output) =>
+            $$$$$"""{"timestamp":"2026-12-20T12:00:00Z","type":"token_usage_record","payload":{"response_id":"{{{{{id}}}}}","model":"gpt-6.3-astra","usage":{"input_tokens":{{{{{inp}}}}},"cached_input_tokens":{{{{{cached}}}}},"output_tokens":{{{{{output}}}}}}}}""";
+        Write(".codex/sessions/2026/12/20/s.jsonl",
+            Rec("r1", 100, 60, 5),
+            """{"timestamp":"2026-12-20T12:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":105},"last_token_usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":5}}}}""");
+        Write(".t3/userdata/usage/codex-samples/abc/s.jsonl", Rec("r1", 100, 60, 5), Rec("r2", 200, 150, 10));
+        Assert.Equal(new AgentTokens("2026-12-20", "chatgpt", "gpt-6.3-astra", 90, 210, 0, 0, 15), Only("chatgpt"));
+    }
+
+    [Fact]
+    public void Incremental_cache_skips_unchanged_files_and_picks_up_edits()
+    {
+        Write(".claude/projects/a/1.jsonl", Claude("m1", 5));
+        var cache = new AgentLogs.Cache();
+        var (first, changed1) = AgentLogs.ReadIncremental(DateTimeOffset.UnixEpoch, cache, _home);
+        Assert.True(changed1);
+        Assert.Equal(116, Assert.Single(first).Total);
+
+        var (second, changed2) = AgentLogs.ReadIncremental(DateTimeOffset.UnixEpoch, cache, _home);
+        Assert.False(changed2);
+        Assert.Empty(second);
+
+        Write(".claude/projects/a/1.jsonl", Claude("m1", 5), Claude("m2", 10));
+        var (third, changed3) = AgentLogs.ReadIncremental(DateTimeOffset.UnixEpoch, cache, _home);
+        Assert.True(changed3);
+        Assert.Equal(237, Assert.Single(third).Total);
+    }
+
+    [Fact]
+    public void A_new_server_or_old_version_is_told_everything_and_a_known_one_the_last_days()
     {
         var file = Path.Combine(_home, "tokens.json");
         var report = new TokenReport(file);
         Assert.Equal(DateTimeOffset.UnixEpoch, report.Since("https://a"));
+        // Version 0/1 triggers a one-time backfill.
         File.WriteAllText(file, JsonSerializer.Serialize(new { Server = "https://a", At = new DateTimeOffset(new DateTime(2026, 12, 20, 15, 0, 0, DateTimeKind.Local)) }));
+        Assert.Equal(DateTimeOffset.UnixEpoch, report.Since("https://a"));
+        File.WriteAllText(file, JsonSerializer.Serialize(new { Server = "https://a", At = new DateTimeOffset(new DateTime(2026, 12, 20, 15, 0, 0, DateTimeKind.Local)), Version = 2 }));
         Assert.Equal(new DateTime(2026, 12, 18), report.Since("https://a").LocalDateTime);
         Assert.Equal(DateTimeOffset.UnixEpoch, report.Since("https://b"));
         File.WriteAllText(file, "half");

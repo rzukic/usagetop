@@ -230,6 +230,41 @@ public class SpendTests
     }
 
     [Fact]
+    public void While_the_providers_count_lags_today_the_machines_logs_and_model_rate_apply()
+    {
+        using var temp = new TempStore();
+        using var store = temp.Open();
+        const double day = 24 * 60;
+        var due = Clock.Minutes(20 * day);
+        var first = DateOnly.FromDateTime(Clock.T0.UtcDateTime);
+        Read(store, 0, ("chatgpt", 100f, due));
+        var counts = new Dictionary<DateOnly, long>();
+        var rows = new List<WorkRow>();
+        // Three older days on a high-token model (4M/%), then three days on a dearer model (1.5M/%).
+        for (var i = 0; i < 6; i++)
+        {
+            Read(store, i * day + 60, ("chatgpt", 90f - 10 * i, due));
+            var tokens = i < 3 ? 40_000_000L : 15_000_000L;
+            counts[first.AddDays(i)] = tokens;
+            rows.Add(new(Day(i * day + 60), "chatgpt", i < 3 ? "old-model" : "new-model", tokens, 0, 0, 0, 0, 10));
+        }
+        // Today: 20% used, provider's own count lags at 3M, but the machine logged 28M on new-model.
+        Read(store, 6 * day + 60, ("chatgpt", 20f, due));
+        counts[first.AddDays(6)] = 3_000_000L;
+        rows.Add(new(Day(6 * day + 60), "chatgpt", "new-model", 28_000_000L, 0, 0, 0, 0, 19));
+        store.RecordAccountTokens("chatgpt", counts);
+        store.RecordWork("Mac", rows, Clock.T0);
+
+        var today = Assert.Single(Of(store, 6 * day + 61)).Days[Day(6 * day + 60)];
+        Assert.Equal((19, 28_000_000, 0), (today.Money, today.Tokens, today.TokensGuess));
+
+        // Without machine logs on day 7, the guess uses new-model's 1.5M/% (30M), not the pooled 2.75M/% (55M).
+        Read(store, 7 * day + 60, ("chatgpt", 0f, due));
+        var unlogged = Assert.Single(Of(store, 7 * day + 61)).Days[Day(7 * day + 60)];
+        Assert.Equal(30_000_000, unlogged.Tokens + unlogged.TokensGuess, 1);
+    }
+
+    [Fact]
     public void An_offer_that_begins_inside_a_cycle_only_counts_from_there()
     {
         using var temp = new TempStore();

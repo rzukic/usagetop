@@ -113,6 +113,7 @@ public static partial class Spend
         public required List<Period> Periods;
         public readonly Dictionary<string, double> UsedOn = [];
         public readonly Dictionary<string, (double Money, double Tokens)> Logged = [];
+        public readonly Dictionary<string, (double Money, double Tokens)> Machine = [];
         public readonly Dictionary<string, Dictionary<string, (double Money, double Tokens)>> Models = []; // by model, then day
         public IReadOnlyList<(string Day, string Plan)> Plans = []; // from which day on
         public string? PlanOn(string day) => Plans.Count == 0 ? null
@@ -310,6 +311,7 @@ public static partial class Spend
             {
                 var part = used > 0 ? track.UsedOn.GetValueOrDefault(day) / used : track == takers[0] ? 1 : 0;
                 if (part <= 0) continue;
+                track.Machine[day] = (money * part, tokens * part);
                 if (!track.Whole) track.Logged[day] = (money * part, tokens * part);
                 foreach (var model in models[(provider, day)].GroupBy(row => row.Model.Split('[')[0]))
                 {
@@ -418,19 +420,32 @@ public static partial class Spend
             : (Worth?)mix(Date(logged).AddDays(-14).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), logged).Worth;
 
         var days = new Dictionary<string, SpendDay>();
-        foreach (var day in track.Logged.Keys.Union(track.UsedOn.Keys))
+        foreach (var day in track.Logged.Keys.Union(track.UsedOn.Keys).Union(track.Machine.Keys))
         {
             var got = track.Logged.GetValueOrDefault(day);
+            var unsettled = string.CompareOrdinal(day, settled) >= 0;
+            // While the provider's own daily total is still catching up, machine logs already give a floor.
+            var fromMachine = false;
+            if (track.Whole && unsettled && track.Machine.TryGetValue(day, out var machine) && machine.Tokens > got.Tokens)
+            {
+                got = machine;
+                fromMachine = true;
+            }
             var used = track.UsedOn.GetValueOrDefault(day);
             double money = 0, tokens = 0;
             // The provider's own count is complete, except that it runs behind on the day still going.
-            if (worthOn(day) is { } known && used >= 1 && !track.Told.Contains(day) && (!track.Whole || string.CompareOrdinal(day, settled) >= 0)
-                && got.Tokens / used < (track.Whole ? known.Tokens : known.Least) * Factor(track.Provider, day))
+            if (worthOn(day) is { } known && used >= 1 && !track.Told.Contains(day) && (!track.Whole || unsettled))
             {
                 var factor = Factor(track.Provider, day);
-                var percent = !track.Whole && string.CompareOrdinal(day, logged) > 0 && track.PlanOn(day) == track.PlanOn(logged!) ? since ?? known : known;
-                money = Math.Max(0, used * percent.Money * factor - got.Money);
-                tokens = Math.Max(0, used * percent.Tokens * factor - got.Tokens);
+                var percent = track.Whole && mix != null
+                    ? mix(track.Models.Values.Any(byDay => byDay.ContainsKey(day)) ? day : Date(day).AddDays(-14).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), day).Worth
+                    : !track.Whole && string.CompareOrdinal(day, logged) > 0 && track.PlanOn(day) == track.PlanOn(logged!) ? since ?? known : known;
+                var threshold = track.Whole && !fromMachine ? percent.Tokens : percent.Least;
+                if (got.Tokens / used < threshold * factor)
+                {
+                    money = Math.Max(0, used * percent.Money * factor - got.Money);
+                    tokens = Math.Max(0, used * percent.Tokens * factor - got.Tokens);
+                }
             }
             if (got.Tokens > 0 || tokens > 0) days[day] = new SpendDay(got.Money, got.Tokens, money, tokens);
         }

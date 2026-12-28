@@ -37,6 +37,11 @@ final class AppModel {
     /// A forced refresh asked for while another fetch was in flight.
     private var forceQueued = false
     private var clock: Task<Void, Never>?
+    /// True while the popover panel is visible. While closed, background polls fetch
+    /// only the lightweight snapshot (~2 KB) and the 30-second UI clock pauses.
+    @ObservationIgnored private var panelOpen = false
+    /// Avoids re-fetching full series if the panel was reopened seconds after closing.
+    @ObservationIgnored private var lastFullRefresh: Date = .distantPast
 
     /// The server's accounts, for Settings. Made in `init`, once `self` exists.
     @ObservationIgnored private var madeAccounts: ServerAccounts?
@@ -212,20 +217,36 @@ final class AppModel {
         return LocalSource.shared
     }
 
-    func start() {
-        if clock == nil {
-            clock = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(30))
-                    self?.now = Date()
-                }
+    func setPanelOpen(_ open: Bool) {
+        guard panelOpen != open else { return }
+        panelOpen = open
+        if open {
+            now = Date()
+            startClock()
+            Task { await refresh() }
+        } else {
+            clock?.cancel()
+            clock = nil
+        }
+    }
+
+    private func startClock() {
+        guard clock == nil else { return }
+        clock = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30), tolerance: .seconds(5))
+                self?.now = Date()
             }
         }
+    }
+
+    func start() {
+        if panelOpen { startClock() }
         guard loop == nil else { return }
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
-                try? await Task.sleep(for: .seconds(60))
+                try? await Task.sleep(for: .seconds(60), tolerance: .seconds(10))
             }
         }
     }
@@ -238,7 +259,7 @@ final class AppModel {
     }
 
     func refresh(force: Bool = false) async {
-        now = Date()
+        if panelOpen { now = Date() }
         if isDemo {
             if force { loadDemo() }
             return
@@ -267,20 +288,37 @@ final class AppModel {
         if force { await client.refresh() }
 
         do {
-            async let long = client.state(since: nil, points: 1500)
-            async let short = client.state(since: Date().addingTimeInterval(-Forecast.usualHours * Forecast.hour), points: 5000)
-            let state = try await long
-            let recent = (try? await short)?.series
-            guard started == epoch, !isDemo else { return }
-            apply(state)
-            recentSeries = (recent ?? [:]).mapValues(SeriesPoint.decode)
-            problem = state.snapshot == nil ? "No reading yet" : nil
-            if let server = client as? ServerClient { Task { await tokens.nudge(server) } }
+            let needHistory = !usesServer || panelOpen || force || series.isEmpty
+            if !needHistory, let server = client as? ServerClient {
+                // Panel is closed: ask for snapshot + hidden limits only (no multi-thousand-point series).
+                let light = try await server.state(since: Date(), points: 4)
+                guard started == epoch, !isDemo else { return }
+                let changed = light.snapshot?.fetchedAt != snapshot?.fetchedAt || light.hiddenLimits != serverHidden
+                if changed {
+                    serverHidden = light.hiddenLimits
+                    snapshot = light.snapshot
+                    now = Date()
+                }
+                let nextProblem = light.snapshot == nil ? "No reading yet" : nil
+                if problem != nextProblem { problem = nextProblem }
+                Task { await tokens.nudge(server, force: force) }
+            } else {
+                async let long = client.state(since: nil, points: 1500)
+                async let short = client.state(since: Date().addingTimeInterval(-Forecast.usualHours * Forecast.hour), points: 5000)
+                let state = try await long
+                let recent = (try? await short)?.series
+                guard started == epoch, !isDemo else { return }
+                apply(state)
+                recentSeries = (recent ?? [:]).mapValues(SeriesPoint.decode)
+                lastFullRefresh = Date()
+                problem = state.snapshot == nil ? "No reading yet" : nil
+                if let server = client as? ServerClient { Task { await tokens.nudge(server, force: force) } }
+            }
         } catch {
             guard started == epoch, !isDemo else { return }
             problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
-        now = Date()
+        if panelOpen { now = Date() }
     }
 
     private func apply(_ state: StateResponse) {
@@ -322,6 +360,6 @@ final class AppModel {
         series = demo.series
         recentSeries = [:]
         combinedHistory = demo.combined
-        now = Date()
+        if panelOpen { now = Date() }
     }
 }

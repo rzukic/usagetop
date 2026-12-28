@@ -174,6 +174,8 @@ final class StatusController: NSObject {
     private var generation = 0
     /// Where the status item was when the panel opened; resizing keeps to it.
     private var anchor: NSRect?
+    /// Last rendered menu bar content, so identical polls do not re-render template bitmaps.
+    private var lastLabelSignature: String?
 
     @objc private func toggle() {
         isOpen ? close() : open()
@@ -183,7 +185,7 @@ final class StatusController: NSObject {
         guard !isOpen, let button = statusItem.button, let buttonWindow = button.window else { return }
         isOpen = true
         generation += 1
-        Task { await model.refresh() }
+        model.setPanelOpen(true)
 
         let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
         self.anchor = anchor
@@ -221,6 +223,7 @@ final class StatusController: NSObject {
         isOpen = false
         generation += 1
         let closing = generation
+        model.setPanelOpen(false)
         if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
         outsideClicks = nil
         if let modifierWatch { NSEvent.removeMonitor(modifierWatch) }
@@ -451,9 +454,15 @@ final class StatusController: NSObject {
     private func updateLabel() {
         guard let button = statusItem.button else { return }
 
+        let stale = model.problem != nil
         let limits = model.mostAtRisk(model.settings.menuBarLimits)
         if !limits.isEmpty {
-            button.image = MenuBarLimits.image(limits.map { ($0.usage.providerKey, $0.usage.accountLabel, $0.window) }, stale: model.problem != nil)
+            let signature = "limits|\(stale)|" + limits.map {
+                "\($0.usage.providerKey)|\($0.usage.accountLabel ?? "")|\($0.window.label)|\(Format.percent($0.window.remainingPercent ?? 0))|\(Format.reset($0.window.resetDate) ?? "")"
+            }.joined(separator: ";")
+            guard signature != lastLabelSignature else { return }
+            lastLabelSignature = signature
+            button.image = MenuBarLimits.image(limits.map { ($0.usage.providerKey, $0.usage.accountLabel, $0.window) }, stale: stale)
             button.title = ""
             button.imagePosition = .imageOnly
             button.toolTip = "usagetop, closest to running out:\n" + limits.map { entry in
@@ -461,17 +470,25 @@ final class StatusController: NSObject {
                 return "\(entry.usage.displayName) \(entry.window.displayLabel): \(Format.percent(entry.window.remainingPercent ?? 0)) left\(reset)"
             }.joined(separator: "\n")
         } else if let percent = model.menuBarPercent {
-            button.image = StatusRing.image(percent: percent, stale: model.problem != nil)
-            if model.settings.showsPercentInMenuBar {
-                button.title = Format.percent(percent)
+            let showPct = model.settings.showsPercentInMenuBar
+            let formatted = Format.percent(percent)
+            let signature = "ring|\(stale)|\(showPct)|\(formatted)"
+            guard signature != lastLabelSignature else { return }
+            lastLabelSignature = signature
+            button.image = StatusRing.image(percent: percent, stale: stale)
+            if showPct {
+                button.title = formatted
                 button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
                 button.imagePosition = .imageLeading
             } else {
                 button.title = ""
                 button.imagePosition = .imageOnly
             }
-            button.toolTip = "usagetop: \(Format.percent(percent)) left combined"
+            button.toolTip = "usagetop: \(formatted) left combined"
         } else {
+            let signature = "empty|\(model.problem ?? "")"
+            guard signature != lastLabelSignature else { return }
+            lastLabelSignature = signature
             let image = NSImage(systemSymbolName: "gauge.with.dots.needle.33percent", accessibilityDescription: "usagetop")
             image?.isTemplate = true
             button.image = image
