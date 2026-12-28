@@ -287,7 +287,7 @@ public class SpendTests
     }
 
     [Fact]
-    public void What_a_cycle_could_have_come_to_is_what_went_and_the_rest_at_the_usual_rate()
+    public void What_a_cycle_could_have_come_to_is_the_same_for_every_one()
     {
         using var temp = new TempStore();
         using var store = temp.Open();
@@ -295,12 +295,20 @@ public class SpendTests
         Read(store, 60, ("claude", 40f, Reset));
         Read(store, 7 * 24 * 60, ("claude", 100f, Reset.AddDays(7)));
         Read(store, 7 * 24 * 60 + 60, ("claude", 60f, Reset.AddDays(7)));
-        store.RecordWork("Mac", [Work(60, 1_000_000, 20), Work(7 * 24 * 60 + 60, 4_000_000, 80)], Clock.T0);
+        Read(store, 14 * 24 * 60, ("claude", 100f, Reset.AddDays(14)));
+        Read(store, 14 * 24 * 60 + 60, ("claude", 80f, Reset.AddDays(14)));
+        Read(store, 21 * 24 * 60, ("claude", 100f, Reset.AddDays(21)));
+        Read(store, 21 * 24 * 60 + 60, ("claude", 0f, Reset.AddDays(21)));
+        store.RecordWork("Mac", [Work(60, 1_000_000, 20), Work(7 * 24 * 60 + 60, 4_000_000, 80),
+            Work(14 * 24 * 60 + 60, 1_500_000, 30), Work(21 * 24 * 60 + 60, 11_000_000, 230)], Clock.T0);
 
-        var periods = Assert.Single(Of(store, 7 * 24 * 60 + 61)).Periods;
+        var periods = Assert.Single(Of(store, 21 * 24 * 60 + 61)).Periods;
         Assert.Equal((60, null), (periods[0].Share, periods[0].MoneyMax));
-        // 80 went; the other 60% at what a percent usually is, 100 for 60%.
-        Assert.Equal((40, 180, 9_000_000), (periods[1].Share, periods[1].MoneyMax!.Value, periods[1].TokensMax!.Value));
+        // 360 for 180% in all, though the second and the third went at 2 and 1.5 a percent.
+        Assert.Equal((40, 200), (periods[1].Share, periods[1].MoneyMax!.Value));
+        Assert.Equal((20, 200), (periods[2].Share, periods[2].MoneyMax!.Value));
+        // One that went entirely came to what it came to.
+        Assert.Equal((100, 230, 11_000_000), (periods[3].Share, Math.Round(periods[3].MoneyMax!.Value, 6), Math.Round(periods[3].TokensMax!.Value)));
     }
 
     [Fact]

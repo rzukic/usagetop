@@ -492,12 +492,14 @@ public static partial class Spend
             }
             money += moneyGuess;
             tokens += tokensGuess;
-            // All of it could have gone, however soon the next refill came: what did, and the rest at the usual rate.
+            // All of it could have gone, however soon the next refill came. The limit is the same every time, so every
+            // cycle of a model has the one value; only where more went than that, or all of it, does its own say better.
             var usual = mix(dayOf(period.Start), late).Worth;
-            var rest = Math.Max(0, given - gone);
+            double Full(double went, double percent) =>
+                gone > 0 && (share > 99.4 || went > percent * given) ? went / gone * given : percent * given;
             return new SpendPeriod(period.Start, period.End, period.Due, open, period.Used, period.Room, given,
                 budgets.Count > 0 ? BudgetOf(period) * period.Used / 100 : money, moneyGuess, tokens, tokensGuess,
-                share, !seen ? null : budgets.Count > 0 ? BudgetOf(period) * given / 100 : money + usual.Money * rest, seen ? tokens + usual.Tokens * rest : null, its, size);
+                share, !seen ? null : budgets.Count > 0 ? BudgetOf(period) * given / 100 : Full(money, usual.Money), seen ? Full(tokens, usual.Tokens) : null, its, size);
         }).ToList();
 
         SpendLimit? limit = null;
