@@ -120,7 +120,64 @@ public sealed class Store : IDisposable
             ) WITHOUT ROWID;
             """);
 
+        NormalizeMachines();
         LoadLatest();
+    }
+
+    /// <summary>
+    /// Merges any work rows whose machine name only differed in letter case (for
+    /// example macOS returning "MacBook-Pro" on one boot and "macbook-pro" on the
+    /// next), keeping the larger (day, provider) total under the lowercase name.
+    /// </summary>
+    private void NormalizeMachines()
+    {
+        lock (_gate)
+        {
+            var mixed = Read("SELECT DISTINCT machine FROM work WHERE machine <> LOWER(machine)", reader => reader.GetString(0));
+            if (mixed.Count == 0) return;
+
+            var all = Work();
+            var byCanonical = all.GroupBy(pair => (Machine: pair.Machine.Trim().ToLowerInvariant(), pair.Row.Day, pair.Row.Provider));
+            using var transaction = _connection.BeginTransaction();
+            foreach (var group in byCanonical)
+            {
+                var variants = group.GroupBy(pair => pair.Machine, StringComparer.Ordinal).ToList();
+                if (variants.Count == 1 && variants[0].Key == group.Key.Machine) continue;
+                var winner = variants.OrderByDescending(v => v.Sum(p => p.Row.Tokens)).First();
+                foreach (var variant in variants)
+                {
+                    using var del = _connection.CreateCommand();
+                    del.Transaction = transaction;
+                    del.CommandText = "DELETE FROM work WHERE machine = $m AND day = $d AND provider = $p";
+                    del.Parameters.AddWithValue("$m", variant.Key);
+                    del.Parameters.AddWithValue("$d", group.Key.Day);
+                    del.Parameters.AddWithValue("$p", group.Key.Provider);
+                    del.ExecuteNonQuery();
+                }
+                foreach (var (_, row) in winner)
+                {
+                    using var insert = _connection.CreateCommand();
+                    insert.Transaction = transaction;
+                    insert.CommandText =
+                        """
+                        INSERT OR REPLACE INTO work (machine, day, provider, model, input, cached, written, written_long, output, usd)
+                        VALUES ($m, $d, $p, $model, $input, $cached, $written, $long, $output, $usd)
+                        """;
+                    insert.Parameters.AddWithValue("$m", group.Key.Machine);
+                    insert.Parameters.AddWithValue("$d", row.Day);
+                    insert.Parameters.AddWithValue("$p", row.Provider);
+                    insert.Parameters.AddWithValue("$model", row.Model);
+                    insert.Parameters.AddWithValue("$input", row.Input);
+                    insert.Parameters.AddWithValue("$cached", row.Cached);
+                    insert.Parameters.AddWithValue("$written", row.Written);
+                    insert.Parameters.AddWithValue("$long", row.WrittenLong);
+                    insert.Parameters.AddWithValue("$output", row.Output);
+                    insert.Parameters.AddWithValue("$usd", (object?)row.Usd ?? DBNull.Value);
+                    insert.ExecuteNonQuery();
+                }
+            }
+            transaction.Commit();
+        }
     }
 
     /// <summary>The last snapshot written, so a restart resumes instead of starting blank.</summary>
@@ -443,6 +500,7 @@ public sealed class Store : IDisposable
     /// </summary>
     public int RecordWork(string machine, IReadOnlyList<WorkRow> rows, DateTimeOffset now)
     {
+        machine = machine.Trim().ToLowerInvariant();
         lock (_gate)
         {
             using var transaction = _connection.BeginTransaction();
@@ -499,6 +557,26 @@ public sealed class Store : IDisposable
             reader.GetString(1), reader.GetString(2), reader.GetString(3),
             reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8),
             reader.IsDBNull(9) ? null : reader.GetDouble(9))));
+
+    /// <summary>Summary of stored work per machine, so duplicate hostnames can be inspected or cleaned.</summary>
+    public IReadOnlyList<(string Machine, int Days, string FirstDay, string LastDay, long Tokens)> WorkMachines() => Read(
+        """
+        SELECT machine, COUNT(DISTINCT day), MIN(day), MAX(day), SUM(input + cached + written + output)
+        FROM work GROUP BY machine ORDER BY machine
+        """,
+        reader => (reader.GetString(0), reader.GetInt32(1), reader.GetString(2), reader.GetString(3), reader.GetInt64(4)));
+
+    /// <summary>Removes all work rows reported under <paramref name="machine"/>.</summary>
+    public int DeleteWork(string machine)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "DELETE FROM work WHERE LOWER(machine) = LOWER($m)";
+            command.Parameters.AddWithValue("$m", machine.Trim());
+            return command.ExecuteNonQuery();
+        }
+    }
 
     /// <summary>Prices the rows of a model that came in before its price was known.</summary>
     public void PriceWork(string machine, WorkRow row, double usd)

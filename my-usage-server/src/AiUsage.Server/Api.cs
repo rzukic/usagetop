@@ -147,6 +147,9 @@ public static class Api
 
         // A machine's daily token totals per provider and model, from the app on it.
         // Totals only: there is no field for anything else.
+        api.MapGet("/work", (Store store) => Results.Json(store.WorkMachines()
+            .Select(m => new { machine = m.Machine, days = m.Days, firstDay = m.FirstDay, lastDay = m.LastDay, tokens = m.Tokens }).ToList()));
+
         api.MapPut("/work", (WorkBody body, Store store, Prices prices) =>
         {
             var (rows, wrong) = WorkRows(body);
@@ -155,6 +158,12 @@ public static class Api
             var kept = store.RecordWork(body.Machine!.Trim(), prices.Fill(rows), DateTimeOffset.UtcNow);
             prices.Wake();
             return Results.Json(new { kept });
+        });
+
+        api.MapDelete("/work/{machine}", (string machine, Store store) =>
+        {
+            if (string.IsNullOrWhiteSpace(machine)) return Results.Json(new { error = "Give a machine" }, statusCode: 400);
+            return Results.Json(new { deleted = store.DeleteWork(machine) });
         });
 
         // An API key, or a whole session handed over by an app that signed in.

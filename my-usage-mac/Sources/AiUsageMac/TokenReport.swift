@@ -29,6 +29,7 @@ actor TokenReport {
             lastServer = server
         }
         var since = Date(timeIntervalSince1970: 0)
+        let machine = self.machine
         if store.string(forKey: "tokensToldTo") == server,
            store.integer(forKey: "tokensVersion") >= Self.currentVersion,
            let told = store.object(forKey: "tokensToldAt") as? Date {
@@ -36,7 +37,7 @@ actor TokenReport {
             since = Calendar.current.date(byAdding: .day, value: -2, to: Calendar.current.startOfDay(for: told)) ?? since
         } else {
             // Before reading everything: would this server take it?
-            try await client.sendWork(machine: Self.machine, [])
+            try await client.sendWork(machine: machine, [])
         }
 
         // Behind everything else: the first time there can be gigabytes of logs.
@@ -47,7 +48,7 @@ actor TokenReport {
         }.value
         guard result.changed else { return }
         do {
-            if !result.rows.isEmpty { try await client.sendWork(machine: Self.machine, result.rows) }
+            if !result.rows.isEmpty { try await client.sendWork(machine: machine, result.rows) }
             store.set(server, forKey: "tokensToldTo")
             store.set(now, forKey: "tokensToldAt")
             store.set(Self.currentVersion, forKey: "tokensVersion")
@@ -57,8 +58,14 @@ actor TokenReport {
         }
     }
 
-    private static var machine: String {
-        let name = ProcessInfo.processInfo.hostName.split(separator: ".").first.map(String.init) ?? "Mac"
-        return String(name.prefix(60))
+    /// Stable lowercase machine name, persisted once so DHCP/Wi-Fi hostname changes
+    /// never split this Mac's history into two machines on the server.
+    private var machine: String {
+        if let saved = store.string(forKey: "tokensMachine"), !saved.isEmpty { return saved }
+        let raw = ProcessInfo.processInfo.hostName.split(separator: ".").first.map(String.init) ?? "mac"
+        let clean = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().prefix(60))
+        let name = clean.isEmpty ? "mac" : clean
+        store.set(name, forKey: "tokensMachine")
+        return name
     }
 }

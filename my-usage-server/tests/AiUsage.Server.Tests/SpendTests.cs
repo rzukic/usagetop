@@ -470,6 +470,7 @@ public class SpendTests
         Assert.Equal(500, Assert.Single(store.Work()).Row.Tokens);
 
         store.RecordWork("Mac", [Work(0, 900, 9)], Clock.T0);
+        store.RecordWork("mac", [Work(0, 800, 8)], Clock.T0); // same machine in another letter case does not double-count
         store.RecordWork("PC", [Work(0, 100, 1)], Clock.Minutes(5));
         Assert.Equal([900L, 100L], store.Work().Select(pair => pair.Row.Tokens).ToArray());
     }
