@@ -7,6 +7,7 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var status: StatusController?
     private var updater: Updater?
+    private var ipc: Ipc.Server?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ProcessInfo.processInfo.disableAutomaticTermination("usagetop lives in the menu bar")
@@ -55,10 +56,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = StatusController(model: model)
         controller.start()
         status = controller
+        if !drawing {
+            ipc = Ipc.Server.start { command in
+                await Cli.handleIpc(command, model: model)
+            }
+        }
     }
 
     /// A downloaded update goes in as the app leaves.
     func applicationWillTerminate(_ notification: Notification) {
+        ipc?.stop()
+        ipc = nil
         updater?.installOnQuit()
     }
 
@@ -66,6 +74,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 }
+
+// CLI commands (`usagetop status`, `usagetop refresh`, ...) run before AppKit
+// starts so agent/script calls return in milliseconds without launching a GUI.
+Cli.runIfRequested()
 
 // Top-level code runs on the main thread, so the main actor is already the
 // current one; assumeIsolated says so to the compiler.

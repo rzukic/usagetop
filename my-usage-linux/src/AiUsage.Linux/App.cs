@@ -232,8 +232,18 @@ public sealed class App : Application
         return numbers[2] <= 0 || numbers[3] <= 0 ? null : new PixelRect(numbers[0], numbers[1], numbers[2], numbers[3]);
     }
 
-    private async Task<string> AnswerAsync(string command) =>
-        await Dispatcher.UIThread.InvokeAsync(() => Answer(command));
+    private async Task<string> AnswerAsync(string command)
+    {
+        if (command.StartsWith("status", StringComparison.Ordinal))
+        {
+            var tokens = command.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Contains("--refresh", StringComparer.OrdinalIgnoreCase))
+            {
+                await _model.RefreshAsync(force: true);
+            }
+        }
+        return await Dispatcher.UIThread.InvokeAsync(() => Answer(command));
+    }
 
     private string Answer(string command)
     {
@@ -306,12 +316,13 @@ public sealed class App : Application
                 };
             case "status":
                 return Status.Text(_model) + "\n";
-            case "status --json":
-                return Status.AsJson(_model) + "\n";
             case "status --waybar":
                 return Status.Waybar(_model) + "\n";
             case "status --genmon":
                 return Status.Genmon(_model) + "\n";
+            case var s when s.StartsWith("status ", StringComparison.Ordinal):
+                var opts = Status.ParseOptions(s["status ".Length..]);
+                return (opts.Json ? Status.AsJson(_model, opts) : Status.CompactText(_model, opts)) + "\n";
             default:
                 return $"usagetop: unknown command '{command}'\n";
         }

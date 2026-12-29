@@ -259,9 +259,88 @@ public static class Status
         return Encoding.UTF8.GetString(buffer.ToArray());
     }
 
-    /// <summary>Everything, for a script: the combined level and every shown limit.</summary>
-    public static string AsJson(AppModel model)
+    public sealed record Options(bool Json = false, bool All = false, IReadOnlySet<string>? Providers = null);
+
+    public static Options ParseOptions(string rest)
     {
+        var tokens = rest.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var json = false;
+        var all = false;
+        HashSet<string>? providers = null;
+        for (var i = 0; i < tokens.Length; i++)
+        {
+            switch (tokens[i].ToLowerInvariant())
+            {
+                case "--json": json = true; break;
+                case "--all": all = true; break;
+                case "--provider" or "-p" when i + 1 < tokens.Length:
+                    providers ??= new(StringComparer.OrdinalIgnoreCase);
+                    foreach (var p in tokens[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) providers.Add(p);
+                    break;
+            }
+        }
+        return new Options(json, all, providers);
+    }
+
+    private static string PaceKey(UsageWindow window, DateTimeOffset now) => Pace.Of(window, now) switch
+    {
+        Pace.Kind.Empty => "empty",
+        Pace.Kind.Ahead => "ahead",
+        Pace.Kind.On => "on",
+        Pace.Kind.Under => "under",
+        _ => window.RemainingPercent is < 0.5f ? "empty" : "ok",
+    };
+
+    private static bool MatchesProvider(ProviderUsage usage, IReadOnlySet<string>? providers) =>
+        providers is not { Count: > 0 }
+        || providers.Contains(ProviderCatalog.Of(usage.Id).Key)
+        || providers.Contains(usage.AccountKey);
+
+    private static IEnumerable<UsageWindow> WindowsOf(AppModel model, ProviderUsage usage, bool all) =>
+        (all ? usage.Windows : model.Shown(usage)).Where(w => w.RemainingPercent != null);
+
+    /// <summary>Compact per-account text output when options (--all, --provider, --refresh) are used.</summary>
+    public static string CompactText(AppModel model, Options? options = null)
+    {
+        options ??= new Options();
+        var now = DateTimeOffset.UtcNow;
+        var usages = (model.Snapshot?.Usages ?? [])
+            .Where(u => u.State != UsageState.NotConfigured && MatchesProvider(u, options.Providers))
+            .ToList();
+        var lines = new List<string>();
+        if (options.Providers is not { Count: > 0 })
+        {
+            var head = Headline(model) is { } pct ? $"{Format.Percent(pct)} left" : "No reading yet";
+            lines.Add($"Combined: {head}");
+        }
+        foreach (var usage in usages)
+        {
+            var title = string.IsNullOrEmpty(usage.Plan) ? usage.AccountKey : $"{usage.AccountKey} ({usage.Plan.Replace("Google AI ", "")})";
+            if (usage.State != UsageState.Ok)
+            {
+                lines.Add($"{title}  [error] {usage.Message ?? usage.State.ToString()}");
+                continue;
+            }
+            var wins = WindowsOf(model, usage, options.All).ToList();
+            if (wins.Count == 0) { lines.Add($"{title}  (no limits)"); continue; }
+            var parts = wins.Select(w =>
+            {
+                var label = WindowName.Compact(w.Label);
+                var pct = Format.Percent(w.RemainingPercent!.Value);
+                var reset = w.RemainingPercent < 99.5f ? Format.Reset(w.ResetAt) : null;
+                return reset != null ? $"{label} {pct} ({reset})" : $"{label} {pct}";
+            });
+            var tight = wins.MinBy(w => w.RemainingPercent!.Value)!;
+            lines.Add($"{title}  {string.Join("  ", parts)}  [{PaceKey(tight, now)}]");
+        }
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>Everything, for a script or agent: combined level, per-account details, bar, and flat limits.</summary>
+    public static string AsJson(AppModel model, Options? options = null)
+    {
+        options ??= new Options(Json: true);
+        var now = DateTimeOffset.UtcNow;
         using var buffer = new MemoryStream();
         using (var json = new Utf8JsonWriter(buffer, Json))
         {
@@ -309,8 +388,56 @@ public static class Status
                 }
             }
             json.WriteEndArray();
+            var usages = (model.Snapshot?.Usages ?? [])
+                .Where(u => u.State != UsageState.NotConfigured && MatchesProvider(u, options.Providers))
+                .ToList();
+            json.WriteStartArray("accounts");
+            foreach (var usage in usages)
+            {
+                var wins = WindowsOf(model, usage, options.All).ToList();
+                var tight = wins.MinBy(w => w.RemainingPercent!.Value);
+                json.WriteStartObject();
+                json.WriteString("account", usage.AccountKey);
+                json.WriteString("provider", ProviderCatalog.Of(usage.Id).Key);
+                json.WriteString("name", usage.DisplayName);
+                if (!string.IsNullOrEmpty(usage.Plan)) json.WriteString("plan", usage.Plan);
+                json.WriteString("state", usage.State == UsageState.Ok ? "OK" : "ERROR");
+                json.WriteBoolean("stale", usage.Stale);
+                if (tight != null)
+                {
+                    json.WriteNumber("tightestPercent", Math.Round(tight.RemainingPercent!.Value, 1));
+                    json.WriteString("pace", PaceKey(tight, now));
+                }
+                else if (usage.State != UsageState.Ok)
+                {
+                    json.WriteString("pace", "error");
+                }
+                json.WriteStartArray("windows");
+                foreach (var w in wins)
+                {
+                    json.WriteStartObject();
+                    json.WriteString("label", w.Label);
+                    json.WriteString("name", WindowName.Display(w.Label));
+                    json.WriteNumber("percent", Math.Round(w.RemainingPercent!.Value, 1));
+                    if (w.ResetAt is { } r)
+                    {
+                        json.WriteString("resetAt", r.ToString("O"));
+                        if (Format.Reset(r) is { } span) json.WriteString("resetsIn", span);
+                    }
+                    json.WriteString("pace", PaceKey(w, now));
+                    json.WriteString("class", Class(w.RemainingPercent));
+                    json.WriteBoolean("countsTowardCombined", w.CountsTowardCombined);
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
             json.WriteStartArray("limits");
-            foreach (var limit in Closest(model))
+            var flat = usages.Where(u => u.State == UsageState.Ok)
+                .SelectMany(u => WindowsOf(model, u, options.All).Select(w => new Limit(u, w)))
+                .OrderBy(l => l.Window.RemainingPercent);
+            foreach (var limit in flat)
             {
                 json.WriteStartObject();
                 json.WriteString("account", limit.Usage.AccountKey);
@@ -318,7 +445,12 @@ public static class Status
                 json.WriteString("name", limit.Usage.DisplayName);
                 json.WriteString("limit", WindowName.Display(limit.Window.Label));
                 json.WriteNumber("percent", Math.Round(limit.Window.RemainingPercent!.Value, 1));
-                if (limit.Window.ResetAt is { } reset) json.WriteString("resetAt", reset.ToString("O"));
+                if (limit.Window.ResetAt is { } reset)
+                {
+                    json.WriteString("resetAt", reset.ToString("O"));
+                    if (Format.Reset(reset) is { } span) json.WriteString("resetsIn", span);
+                }
+                json.WriteString("pace", PaceKey(limit.Window, now));
                 json.WriteString("class", Class(limit.Window.RemainingPercent));
                 json.WriteEndObject();
             }

@@ -14,8 +14,8 @@ public static class Program
                                    (--anchor x,y,w,h hangs it under that spot of the screen)
           usagetop show | hide | overview | settings
           usagetop refresh         ask every provider now
-          usagetop status          the reading as text
-          usagetop status --json   everything, for a script
+          usagetop status          the reading as text (--all, --refresh, --provider <list>)
+          usagetop status --json   everything, for scripts and agents
           usagetop status --waybar a Waybar custom module's JSON
           usagetop status --genmon Xfce's Generic Monitor plugin's text
           usagetop quit
@@ -35,7 +35,7 @@ public static class Program
     {
         var words = new List<string>();
         var flags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        string? state = null, snapshot = null, anchor = null;
+        string? state = null, snapshot = null, anchor = null, provider = null;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i].ToLowerInvariant())
@@ -48,6 +48,12 @@ public static class Program
                     break;
                 case "--anchor" when i + 1 < args.Length:
                     anchor = args[++i];
+                    break;
+                case "--provider" or "-p" when i + 1 < args.Length:
+                    provider = args[++i];
+                    break;
+                case var p when p.StartsWith("--provider=", StringComparison.Ordinal):
+                    provider = args[i]["--provider=".Length..];
                     break;
                 case var flag when flag.StartsWith("--", StringComparison.Ordinal) || flag is "-h" or "-v":
                     flags.Add(flag);
@@ -101,8 +107,12 @@ public static class Program
                 var form = flags.Contains("--waybar") ? " --waybar"
                     : flags.Contains("--genmon") ? " --genmon"
                     : flags.Contains("--json") ? " --json" : "";
+                var extra = (flags.Contains("--all") ? " --all" : "")
+                    + (flags.Contains("--refresh") ? " --refresh" : "")
+                    + (string.IsNullOrWhiteSpace(provider) ? "" : $" --provider {provider}")
+                    + (flags.Contains("--bar") ? " --bar" : "");
                 // --bar: asked by a desktop's bar that shows the limits itself.
-                return Ask("status" + form + (flags.Contains("--bar") ? " --bar" : ""));
+                return Ask("status" + form + extra, flags.Contains("--refresh") ? 20000 : 3000);
 
             case "hide" or "refresh" or "quit":
                 return Ask(command);
@@ -237,9 +247,9 @@ public static class Program
     }
 
     /// <summary>Hands a command to the running copy and prints what it says.</summary>
-    private static int Ask(string command)
+    private static int Ask(string command, int timeoutMs = 3000)
     {
-        if (Ipc.Send(command) is not { } answer)
+        if (Ipc.Send(command, timeoutMs) is not { } answer)
         {
             Console.Error.WriteLine("usagetop is not running.");
             return 1;
