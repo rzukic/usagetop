@@ -67,6 +67,12 @@ function money(value) {
   return '$' + (value >= 10 || value === 0 ? Math.round(value).toLocaleString('en-US') : value.toFixed(2));
 }
 
+function multiplier(value) {
+  if (value >= 10) return Math.round(value).toLocaleString('en-US') + '×';
+  if (value >= 0.1) return +value.toFixed(1) + '×';
+  return value > 0 ? '<0.1×' : '0×';
+}
+
 function tokens(value) {
   if (value >= 1e9) return (value / 1e9).toFixed(value >= 1e10 ? 1 : 2) + 'B';
   if (value >= 1e6) return Math.round(value / 1e6) + 'M';
@@ -360,10 +366,19 @@ function plansIn(account, from, to) {
 
 const planName = name => name.replace(/^Google AI /, '');
 
-/** "€5.70 a month"; "~" where it is the usual price, not one the account told. */
+const SYMBOL = { EUR: '€', USD: '$', GBP: '£' };
+
+/** "€5.70 a month", "~$19 a month"; "~" where it is the usual price, not one the account told. */
 function price(plan) {
   if (plan.monthly == null) return null;
-  return `${plan.listed ? '~' : ''}€${Number.isInteger(plan.monthly) ? plan.monthly : plan.monthly.toFixed(2)} a month`;
+  const symbol = SYMBOL[plan.currency] || '€';
+  return `${plan.listed ? '~' : ''}${symbol}${Number.isInteger(plan.monthly) ? plan.monthly : plan.monthly.toFixed(2)} a month`;
+}
+
+/** What the plans in a range cost over it, in the field's currency; null if any plan lacks one. */
+function paidCost(paid, field) {
+  if (!paid.length || paid.some(plan => plan[field] == null)) return null;
+  return sum(paid.map(plan => plan[field] * (plan.to - plan.from) / MONTH));
 }
 
 /**
@@ -382,21 +397,37 @@ function reachable(account, unit, range, used) {
 function numbers(account, range) {
   const from = range.from, to = data.now, days = range.list.flatMap(bucket => bucket.days);
   const list = el('dl', 'numbers');
-  const line = (name, picked, value, more) =>
-    list.append(el('div', picked ? 'picked' : null, el('dt', null, name), el('dd', null, el('b', null, value), more && ' ', more && el('span', null, more))));
+  const line = (name, picked, value, more, title) => {
+    const dd = el('dd', null, el('b', null, value), more && ' ', more && el('span', null, more));
+    if (title) dd.title = title;
+    list.append(el('div', picked ? 'picked' : null, el('dt', null, name), dd));
+  };
 
+  let moneyUsed = null, moneyTold = false, moneyMost = null;
   for (const [unit, name] of UNITS) {
     const used = spent(account, unit, days);
     const told = account.periods.some(period => period[unit] != null) || used.all > 0;
     const most = told ? reachable(account, unit, range, used.all) : null;
+    if (unit === 'money') { moneyUsed = used; moneyTold = told; moneyMost = most; }
     line(name, unit === view.unit, told ? (used.guess > used.all * 0.05 ? '~' : '') + show(used.all, unit) : '—',
       most != null && `/ ~${show(most, unit)}`);
   }
 
   const paid = plansIn(account, from, to);
-  const cost = sum(paid.map(plan => plan.monthly * (plan.to - plan.from) / MONTH));
-  const used = spent(account, 'money', days).all;
-  if (cost > 0 && used > 0 && paid.every(plan => plan.monthly != null)) line('Per euro', false, money(used / cost));
+  const costUsd = paidCost(paid, 'monthlyUsd');
+  if (costUsd != null && costUsd > 0 && moneyTold) {
+    const usedApprox = moneyUsed.guess > moneyUsed.all * 0.05 ? '~' : '';
+    const paidApprox = paid.some(plan => plan.listed) ? '~' : '';
+    const approx = usedApprox || paidApprox ? '~' : '';
+    line('Value', false, approx + multiplier(moneyUsed.all / costUsd),
+      moneyMost != null && `/ ~${multiplier(moneyMost / costUsd)}`,
+      `${usedApprox}${money(moneyUsed.all)} / ${paidApprox}${money(costUsd)} paid`);
+  } else {
+    const cost = paidCost(paid, 'monthly');
+    if (cost != null && cost > 0 && moneyUsed.all > 0 && paid.every(plan => (plan.currency || 'EUR') === 'EUR')) {
+      line('Per euro', false, money(moneyUsed.all / cost));
+    }
+  }
   if (account.full) {
     line(account.full.month ? 'Full month' : 'Full week', false, '~' + money(account.full.money),
       account.full.tokens != null && '~' + tokens(account.full.tokens));
@@ -471,8 +502,27 @@ function render() {
 
   const used = accounts.map(account => spent(account, unit, days));
   const total = sum(used.map(part => part.all)), guess = sum(used.map(part => part.guess));
+  const priced = accounts.filter(account => account.periods.some(period => period.money != null) || spent(account, 'money', days).all > 0);
+  const costs = priced.map(account => {
+    const paid = plansIn(account, range.from, data.now);
+    return { used: spent(account, 'money', days), paid, cost: paidCost(paid, 'monthlyUsd') };
+  });
+  const totalPaid = costs.length && costs.every(entry => entry.cost != null) ? sum(costs.map(entry => entry.cost)) : null;
+  const totalMoney = sum(costs.map(entry => entry.used.all));
+  const totalMoneyGuess = sum(costs.map(entry => entry.used.guess));
+  const totalMoneyApprox = totalMoneyGuess > totalMoney * 0.05 ? '~' : '';
+  const totalPaidApprox = costs.some(entry => entry.paid.some(plan => plan.listed)) ? '~' : '';
+  const totals = el('div', 'totals',
+    el('dl', 'total', el('dt', null, 'Used'), el('dd', null, (guess > total * 0.05 ? '~' : '') + show(total, unit))));
+  if (totalPaid > 0) {
+    const valueDd = el('dd', null, (totalMoneyApprox || totalPaidApprox ? '~' : '') + multiplier(totalMoney / totalPaid));
+    valueDd.title = `${totalMoneyApprox}${money(totalMoney)} / ${totalPaidApprox}${money(totalPaid)} paid`;
+    totals.append(
+      el('dl', 'total side', el('dt', null, 'Paid'), el('dd', null, totalPaidApprox + money(totalPaid))),
+      el('dl', 'total side', el('dt', null, 'Value'), valueDd));
+  }
   const head = el('div', 'spent-head',
-    el('dl', 'total', el('dt', null, 'Used'), el('dd', null, (guess > total * 0.05 ? '~' : '') + show(total, unit))),
+    totals,
     el('div', 'switches',
       segments('Unit', UNITS, unit, picked => { view.unit = picked; }),
       segments('Range', RANGES, view.range, picked => { view.range = picked; })));

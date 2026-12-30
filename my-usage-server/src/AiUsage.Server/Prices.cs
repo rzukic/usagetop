@@ -16,7 +16,8 @@ public sealed record ModelPrice(double Input, double Cached, double Written, dou
 /// API list prices, from LiteLLM's public table. It is asked for only when a
 /// machine has sent work for a model without a price, and then at most once a day;
 /// nothing about the user goes with the request. The same for the European Central
-/// Bank's daily rates, while a provider tells its budget in another currency.
+/// Bank's daily rates, so plan prices in euros and budgets in other currencies turn
+/// into dollars.
 /// </summary>
 public sealed class Prices(Store store, HttpClient http, ILogger<Prices> logger) : BackgroundService
 {
@@ -58,12 +59,12 @@ public sealed class Prices(Store store, HttpClient http, ILogger<Prices> logger)
         }
     }
 
-    private async Task RatesAsync(CancellationToken cancellation)
+    internal async Task RatesAsync(CancellationToken cancellation)
     {
-        var currencies = store.Currencies();
-        if (currencies.Count == 0 || DateTimeOffset.UtcNow - _askedRates < Again) return;
-        _askedRates = DateTimeOffset.UtcNow;
+        var currencies = store.Currencies().Append("EUR").Distinct(StringComparer.Ordinal).ToList();
+        if (DateTimeOffset.UtcNow - _askedRates < Again) return;
         var rates = ParseRates(await http.GetStringAsync(RateSource, cancellation));
+        _askedRates = DateTimeOffset.UtcNow;
         foreach (var currency in currencies)
         {
             if (rates.TryGetValue(currency, out var rate)) store.SetRate(currency, rate);

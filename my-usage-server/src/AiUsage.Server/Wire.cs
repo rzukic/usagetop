@@ -85,7 +85,8 @@ public static class Wire
                 ["active"] = account.Active,
                 ["plans"] = new JsonArray(account.Plans.Select(plan => (JsonNode)new JsonObject
                 {
-                    ["since"] = plan.Since.ToUnixTimeMilliseconds(), ["name"] = plan.Name, ["monthly"] = plan.Monthly, ["listed"] = plan.Listed,
+                    ["since"] = plan.Since.ToUnixTimeMilliseconds(), ["name"] = plan.Name, ["monthly"] = plan.Monthly,
+                    ["currency"] = plan.Currency, ["monthlyUsd"] = Round(plan.MonthlyUsd), ["listed"] = plan.Listed,
                 }).ToArray()),
                 ["full"] = account.Full is { } full
                     ? new JsonObject

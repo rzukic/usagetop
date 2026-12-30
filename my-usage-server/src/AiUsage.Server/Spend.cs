@@ -23,7 +23,7 @@ public sealed record SpendPeriod(
     double Share, double? MoneyMax, double? TokensMax, string? Plan, double Size);
 
 /// <summary>A plan an account was on, until the next one, and its price a month: the one paid, or the usual one.</summary>
-public sealed record SpendPlan(DateTimeOffset Since, string Name, double? Monthly, bool Listed);
+public sealed record SpendPlan(DateTimeOffset Since, string Name, double? Monthly, bool Listed, string Currency = "EUR", double? MonthlyUsd = null);
 
 /// <summary>What an account went through on one day.</summary>
 public sealed record SpendDay(double Money, double Tokens, double MoneyGuess, double TokensGuess);
@@ -56,14 +56,15 @@ public static partial class Spend
 {
     /// <summary>What a plan is sold for a month in euros, tax included, where the account does not say what it pays.
     /// Muse and Kimi are their dollar prices without tax.</summary>
-    private static readonly Dictionary<string, double> ListPrices = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly Dictionary<string, (double Amount, string Currency)> ListPrices = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["claude|pro"] = 21.42, ["claude|max"] = 107.10, ["claude|max 5x"] = 107.10, ["claude|max 20x"] = 214.20, ["claude|ultra"] = 214.20,
-        ["chatgpt|plus"] = 23, ["chatgpt|pro"] = 229,
-        ["antigravity|google ai pro"] = 21.99, ["antigravity|google ai ultra"] = 99.99,
-        ["muse|everyday"] = 5, ["muse|high"] = 15, ["muse|power"] = 50, ["muse|maximum"] = 200,
-        ["kimi|plus"] = 19, ["kimi|pro"] = 39, ["kimi|max"] = 99, ["kimi|ultra"] = 199,
-        ["mistral|pro"] = 17.84, ["mistral|education"] = 7.13,
+        ["claude|pro"] = (21.42, "EUR"), ["claude|max"] = (107.10, "EUR"), ["claude|max 5x"] = (107.10, "EUR"),
+        ["claude|max 20x"] = (214.20, "EUR"), ["claude|ultra"] = (214.20, "EUR"),
+        ["chatgpt|plus"] = (23, "EUR"), ["chatgpt|pro"] = (229, "EUR"),
+        ["antigravity|google ai pro"] = (21.99, "EUR"), ["antigravity|google ai ultra"] = (99.99, "EUR"),
+        ["muse|everyday"] = (5, "USD"), ["muse|high"] = (15, "USD"), ["muse|power"] = (50, "USD"), ["muse|maximum"] = (200, "USD"),
+        ["kimi|plus"] = (19, "USD"), ["kimi|pro"] = (39, "USD"), ["kimi|max"] = (99, "USD"), ["kimi|ultra"] = (199, "USD"),
+        ["mistral|pro"] = (17.84, "EUR"), ["mistral|education"] = (7.13, "EUR"),
     };
 
     /// <summary>Times a provider gave more than the plan has. A percent is worth that much more then.</summary>
@@ -405,9 +406,15 @@ public static partial class Spend
         usages.TryGetValue(track.Key, out var usage);
         var parsed = Account.Parse(track.Key)!.Value;
         var plan = usage?.Plan ?? store.Plan(track.Key);
-        var plans = store.Plans(track.Key).Select(on => (on.Since, on.Plan, Paid: store.Paid(track.Key, on.Plan)))
-            .Select(on => new SpendPlan(on.Since, on.Plan,
-                on.Paid ?? (ListPrices.TryGetValue($"{track.Provider}|{on.Plan}", out var usual) ? usual : null), on.Paid == null)).ToList();
+        var plans = store.Plans(track.Key).Select(on =>
+        {
+            var paid = store.Paid(track.Key, on.Plan);
+            var (monthly, currency) = paid is { } exact ? ((double?)exact, "EUR")
+                : ListPrices.TryGetValue($"{track.Provider}|{on.Plan}", out var usual) ? ((double?)usual.Amount, usual.Currency)
+                : ((double?)null, "EUR");
+            var monthlyUsd = monthly is { } amount && store.Rate(currency) is { } fx ? amount * fx : (double?)null;
+            return new SpendPlan(on.Since, on.Plan, monthly, paid == null, currency, monthlyUsd);
+        }).ToList();
         // Everything is in dollars, so that it adds up; without a rate the percentages stand alone.
         var budgets = store.Budgets(track.Key, track.Label);
         budgets = budgets.Count > 0 && store.Rate(budgets[^1].Currency) is { } rate

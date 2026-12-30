@@ -448,6 +448,54 @@ public class SpendTests
     }
 
     [Fact]
+    public void Plan_prices_carry_their_currency_and_convert_to_dollars()
+    {
+        using var temp = new TempStore();
+        using var store = temp.Open();
+        ReadOn(store, 0, "Max", 100f, Reset);
+        ReadOn(store, 60, "Max", 80f, Reset);
+        store.Record(Make.Snapshot(Clock.Minutes(0), Make.Ok(ProviderId.Kimi, new UsageWindow("Monthly", 100f, Reset)) with { Plan = "Pro" }), ["kimi"]);
+        store.Record(Make.Snapshot(Clock.Minutes(60), Make.Ok(ProviderId.Kimi, new UsageWindow("Monthly", 80f, Reset)) with { Plan = "Pro" }), ["kimi"]);
+
+        // Without an EUR rate, euro plans leave MonthlyUsd null while dollar plans already know it.
+        var withoutRate = Of(store, 61);
+        var claudePlan = Assert.Single(withoutRate.Single(a => a.Key == "claude").Plans);
+        Assert.Equal(("EUR", 107.10, (double?)null), (claudePlan.Currency, claudePlan.Monthly!.Value, claudePlan.MonthlyUsd));
+        var kimiPlan = Assert.Single(withoutRate.Single(a => a.Key == "kimi").Plans);
+        Assert.Equal(("USD", 39.0, 39.0), (kimiPlan.Currency, kimiPlan.Monthly!.Value, kimiPlan.MonthlyUsd!.Value));
+
+        // With an EUR rate, euro plans convert and Wire.Spend carries both fields.
+        store.SetRate("EUR", 1.2);
+        var withRate = Of(store, 61);
+        claudePlan = Assert.Single(withRate.Single(a => a.Key == "claude").Plans);
+        Assert.Equal(128.52, claudePlan.MonthlyUsd!.Value, 0.01);
+
+        var wire = Wire.Spend(withRate, Clock.Minutes(61));
+        var claudeJson = wire["accounts"]!.AsArray().Single(node => (string?)node!["key"] == "claude")!["plans"]![0]!;
+        Assert.Equal("EUR", (string?)claudeJson["currency"]);
+        Assert.Equal(128.52, (double)claudeJson["monthlyUsd"]!, 0.01);
+    }
+
+    [Fact]
+    public async Task Euro_rate_is_fetched_even_without_a_foreign_budget()
+    {
+        using var temp = new TempStore();
+        using var store = temp.Open();
+        using var http = new HttpClient(new StubHandler("<E xmlns='x'><Cube><Cube time='2026-12-24'><Cube currency='USD' rate='1.18'/></Cube></Cube></E>"));
+        var prices = new Prices(store, http, Microsoft.Extensions.Logging.Abstractions.NullLogger<Prices>.Instance);
+
+        await prices.RatesAsync(CancellationToken.None);
+
+        Assert.Equal(1.18, store.Rate("EUR")!.Value, 0.0001);
+    }
+
+    private sealed class StubHandler(string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(body) });
+    }
+
+    [Fact]
     public void With_percentages_alone_nothing_is_made_up()
     {
         using var temp = new TempStore();
