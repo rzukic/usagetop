@@ -55,7 +55,7 @@ class Credentials(context: Context) {
      * Stores a whole session in one write. Setting the fields one at a time would
      * leave a moment where the new access token sits beside the old refresh token,
      * and a process killed inside it loses a refresh token that can never be asked
-     * for again.
+     * for again. Written before it returns, for the same reason.
      */
     fun setSession(id: ProviderId, access: String, refresh: String?, expiresAt: Long, accountId: String?) {
         prefs.edit().apply {
@@ -63,7 +63,7 @@ class Credentials(context: Context) {
             if (refresh.isNullOrEmpty()) remove(keyRefresh(id)) else putString(keyRefresh(id), refresh)
             putLong(keyExpires(id), expiresAt)
             if (!accountId.isNullOrEmpty()) putString(keyAccount(id), accountId)
-        }.apply()
+        }.commit()
         enlist(id)
     }
 

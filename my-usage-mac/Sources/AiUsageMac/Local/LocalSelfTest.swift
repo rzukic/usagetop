@@ -83,6 +83,11 @@ enum LocalSelfTest {
                   "Antigravity signs in with Google, asking for a refresh token")
             try await reopened.remove(google.key)
 
+            let grok = try await reopened.addAccount(provider: "grok")
+            let device = try await reopened.startSignIn(grok.key)
+            check(device.kind == "device" && device.userCode?.isEmpty == false && device.url.hasPrefix("https://"),
+                  "Grok gives a code to approve: \(device.url)")
+
             do {
                 _ = try await reopened.startSignIn("kimi")
                 check(false, "a key provider has no sign-in")
@@ -92,6 +97,18 @@ enum LocalSelfTest {
         } catch {
             check(false, "unexpected error: \(error)")
         }
+
+        // Grok's answer leaves the used share out while nothing has been used.
+        let period = ["type": "USAGE_PERIOD_TYPE_WEEKLY", "start": "2026-12-31T18:34:37.388+00:00", "end": "2027-01-07T18:34:37.388+00:00"]
+        let during = WireDate.parse("2027-01-02T12:00:00Z")!, after = WireDate.parse("2027-01-08T12:00:00Z")!
+        let spent = LocalProviders.grokWindow(["currentPeriod": period, "creditUsagePercent": 42.5], now: during)
+        check(spent?.label == "Weekly" && spent?.remainingPercent == 57.5 && spent?.resetDate == WireDate.parse(period["end"]),
+              "Grok's used share becomes what is left of the week")
+        check(LocalProviders.grokWindow(["currentPeriod": period], now: during)?.remainingPercent == 100,
+              "nothing reported in a running period is nothing used")
+        check(LocalProviders.grokWindow(["currentPeriod": period], now: after) == nil, "after it, it is unknown, not full")
+        check(LocalProviders.grokWindow(["currentPeriod": period, "creditUsagePercent": "lots"], now: during) == nil,
+              "a share that is not a number is unknown")
 
         print(failures == 0 ? "all passed" : "\(failures) failed")
         await scratch.eraseForTest()

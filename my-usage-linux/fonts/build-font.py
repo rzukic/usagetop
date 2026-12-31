@@ -34,6 +34,7 @@ MARKS = {
     "kimi": 0xE003,
     "muse": 0xE004,
     "antigravity": 0xE005,
+    "grok": 0xE006,
 }
 
 UPM = 1000

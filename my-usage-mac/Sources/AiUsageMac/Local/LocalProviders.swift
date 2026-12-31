@@ -32,6 +32,7 @@ enum LocalProviders {
             case "kimi": return try await kimi(token, china: credential.kimiChina)
             case "muse": return try await muse(token)
             case "antigravity": return try await antigravity(token)
+            case "grok": return try await grok(token)
             default: return Fetched(usage: error(provider, "Unknown provider"))
             }
         } catch {
@@ -348,6 +349,47 @@ enum LocalProviders {
             windows(JSON.array(group, "buckets"), prefix: index == main ? "" : short(JSON.text(group, "displayName")),
                     main: index == main)
         }
+    }
+
+    // MARK: Grok
+
+    private static func grok(_ token: String) async throws -> Fetched {
+        let base = "https://cli-chat-proxy.grok.com/v1"
+        let headers = ["Authorization": "Bearer \(token)", "x-xai-token-auth": "xai-grok-cli", "Accept": "application/json"]
+        let reply = try await Net.get("\(base)/billing?format=credits", headers: headers)
+        guard reply.code == 200 else { return httpError("grok", reply.code) }
+        guard let config = JSON.object(reply.json, "config") else { return Fetched(usage: error("grok", "Unexpected response")) }
+        // Not a refusal: the last reading stands in until there is a figure.
+        guard let window = grokWindow(config, now: Date()) else {
+            return Fetched(usage: error("grok", "No usage reported", transient: true))
+        }
+
+        // xAI's own name for the plan, which is "SuperGrok" for X Premium as well.
+        var plan: String?
+        if let settings = try? await Net.get("\(base)/settings", headers: headers), settings.code == 200 {
+            plan = JSON.text(settings.json, "subscription_tier_display")
+        }
+        return Fetched(usage: ok("grok", [window], plan: plan))
+    }
+
+    /// `creditUsagePercent` is missing while nothing has been used. xAI does not
+    /// document that, so it only counts as zero inside a period that is running
+    /// now; anywhere else what is left is unknown, not full.
+    static func grokWindow(_ config: [String: Any], now: Date) -> UsageWindow? {
+        let period = JSON.object(config, "currentPeriod")
+        let start = JSON.date(JSON.text(period, "start"))
+        let end = JSON.date(JSON.text(period, "end"))
+
+        var used = JSON.number(config, "creditUsagePercent")
+        if used == nil {
+            let stated = config["creditUsagePercent"].map { !($0 is NSNull) } ?? false
+            guard !stated, let start, let end, start <= now, now < end else { return nil }
+            used = 0
+        }
+        guard let used, used.isFinite else { return nil }
+        let monthly = JSON.text(period, "type")?.uppercased().contains("MONTHLY") ?? false
+        return UsageWindow(label: monthly ? "Monthly" : "Weekly", remainingPercent: clamp(100 - used),
+                           resetAt: end ?? JSON.date(JSON.text(config, "billingPeriodEnd")))
     }
 
     // MARK: Results

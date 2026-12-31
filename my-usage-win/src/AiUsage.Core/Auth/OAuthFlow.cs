@@ -111,14 +111,20 @@ public static class OAuthFlow
         return Store(config, credentials, response.Body);
     }
 
-    /// <summary>Exchanges a stored refresh token for a new access token.</summary>
+    /// <summary>
+    /// Exchanges a stored refresh token for a new access token. Once asked, the
+    /// provider has spent the old refresh token whether or not anyone waits for
+    /// the answer, so <paramref name="cancellation"/> only counts before that: a
+    /// client hanging up mid-renewal must not cost the new one. The request has
+    /// its own timeout.
+    /// </summary>
     public static async Task<bool> RefreshAsync(
         OAuthConfig config,
         Credentials credentials,
         CancellationToken cancellation = default)
     {
         var refreshToken = credentials.RefreshToken(config.ProviderId);
-        if (refreshToken == null) return false;
+        if (refreshToken == null || cancellation.IsCancellationRequested) return false;
 
         try
         {
@@ -131,17 +137,17 @@ public static class OAuthFlow
                     ["refresh_token"] = refreshToken,
                     ["client_id"] = config.ClientId,
                 });
-                response = await Http.PostJsonAsync(config.TokenUrl, JsonHeaders, body, cancellation);
+                response = await Http.PostJsonAsync(config.TokenUrl, JsonHeaders, body, CancellationToken.None);
             }
             else
             {
                 var body = Form(
                     ("grant_type", "refresh_token"),
                     ("refresh_token", refreshToken),
-                    ("client_id", config.ClientId),
-                    ("scope", config.Scopes))
+                    ("client_id", config.ClientId))
+                    + (config.Redirects ? $"&scope={Encode(config.Scopes)}" : "")
                     + Secret(config);
-                response = await Http.PostFormAsync(config.TokenUrl, JsonHeaders, body, cancellation);
+                response = await Http.PostFormAsync(config.TokenUrl, JsonHeaders, body, CancellationToken.None);
             }
 
             if (response.Code != 200) return false;

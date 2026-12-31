@@ -91,11 +91,12 @@ public sealed class SignInService(Credentials credentials, Poller poller, ILogge
                     + "then lands on a localhost page that does not load. Paste that page's full address.");
             }
 
-            case ProviderId.Muse:
+            case ProviderId.Muse or ProviderId.Grok:
             {
-                var started = await DeviceLogin.StartAsync(cancellation);
+                var client = DeviceLogin.ForProvider(account.Provider)!;
+                var started = await DeviceLogin.StartAsync(client, cancellation);
                 _status[account.Key] = "pending";
-                _ = FinishDeviceAsync(account, view, started);
+                _ = FinishDeviceAsync(client, account, view, started);
                 return new SignInStep(
                     "device",
                     started.VerificationUrl,
@@ -193,12 +194,11 @@ public sealed class SignInService(Credentials credentials, Poller poller, ILogge
         Pkce.Challenge(pending.Verifier),
         pending.State);
 
-    private async Task FinishDeviceAsync(Account account, Credentials view, DeviceLogin.Started started)
+    private async Task FinishDeviceAsync(DeviceLogin.Client client, Account account, Credentials view, DeviceLogin.Started started)
     {
         try
         {
-            var token = await DeviceLogin.AwaitTokenAsync(started);
-            view.SetManualToken(ProviderId.Muse, token);
+            DeviceLogin.Store(client, view, await DeviceLogin.AwaitSessionAsync(client, started));
             Finished(account);
         }
         catch (Exception exception)

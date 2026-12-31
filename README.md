@@ -4,7 +4,7 @@
 
 <p align="center">
 How much of each AI subscription is left, and whether it will last until it resets.<br>
-Claude · ChatGPT · Mistral · Kimi · Muse · Google AI (Antigravity)
+Claude · ChatGPT · Mistral · Kimi · Muse · Google AI (Antigravity) · Grok
 </p>
 
 <p align="center">
@@ -123,6 +123,7 @@ it without Docker, and where to put it (a machine at home beats a rented one).
 | ChatGPT (Plus, Pro, Team) | 5-hour and weekly limits | Sign in with ChatGPT, in the browser |
 | Google AI Pro / Ultra (Antigravity) | Every model group's weekly and 5-hour limits | Sign in with Google, in the browser |
 | Muse Code (Meta) | 5-hour and weekly limits | A code to approve in the browser |
+| Grok (SuperGrok, X Premium) | Weekly credits | A code to approve in the browser |
 | Kimi Code | 5-hour and monthly limits, or prepaid balance | API key |
 | Mistral | Vibe allowance and API credit | API key |
 
@@ -324,11 +325,11 @@ usagetop installs. Anywhere else there is a tray icon.
 
 MIT, see `LICENSE`. The Windows app bundles the Inter typeface, under the SIL
 Open Font License (`my-usage-win/src/AiUsage/Assets/Fonts/OFL.txt`). The
-provider marks are from simple-icons (CC0), Antigravity's from LobeHub's icon set
-(MIT); `my-usage-linux/fonts/usagetop-marks.otf` is made from the same marks.
+provider marks are from simple-icons (CC0), Antigravity's and Grok's from LobeHub's
+icon set (MIT); `my-usage-linux/fonts/usagetop-marks.otf` is made from the same marks.
 
 This project is not affiliated with or endorsed by Anthropic, OpenAI, Mistral AI,
-Moonshot AI, Meta or Google. Their names and logos are trademarks of their owners and are
+Moonshot AI, Meta, Google or xAI. Their names and logos are trademarks of their owners and are
 shown only to tell the accounts apart. The apps read usage through the same
 endpoints the providers' own apps and CLIs use, which are not public APIs and can
 change or stop working without notice.

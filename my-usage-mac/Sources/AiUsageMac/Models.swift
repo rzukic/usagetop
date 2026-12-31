@@ -193,6 +193,7 @@ struct Provider {
         "kimi": "Kimi",
         "muse": "Muse",
         "antigravity": "Antigravity",
+        "grok": "Grok",
     ]
 
     var displayName: String { Provider.names[key] ?? key.capitalized }

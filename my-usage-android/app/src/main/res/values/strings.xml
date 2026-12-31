@@ -36,6 +36,7 @@
     <string name="sign_in_chatgpt">Sign in with ChatGPT</string>
     <string name="sign_in_muse">Sign in with Muse</string>
     <string name="sign_in_antigravity">Sign in with Google</string>
+    <string name="sign_in_grok">Sign in with xAI</string>
     <string name="add_account_title">Add an account</string>
     <string name="add_account_caption">Another subscription you have.</string>
     <string name="add_account_caption_empty">Nothing is followed yet. Add the subscriptions you have, then sign in or paste a key.</string>

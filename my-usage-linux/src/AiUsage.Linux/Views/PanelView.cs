@@ -476,7 +476,7 @@ public sealed class PanelView : Border
         var words = new StackPanel { Spacing = 5 };
         words.Children.Add(Bits.Text("Connect to your server", 15, FontWeight.SemiBold, Look.Primary));
         words.Children.Add(Bits.Paragraph(
-            "usagetop shows what is left of Claude, ChatGPT, Mistral, Kimi, Muse and Antigravity. " +
+            "usagetop shows what is left of Claude, ChatGPT, Mistral, Kimi, Muse, Antigravity and Grok. " +
             "On Linux it reads from your usagetop server for now: give it the address and the token the other apps use.",
             12, Look.Secondary));
         stack.Children.Add(words);

@@ -42,6 +42,7 @@ window" button.
 | Mistral | API credit, Vibe | API key from the console |
 | Kimi | 5h, monthly | API key from the console |
 | Meta (Muse) | 5h, weekly | Device code, or `~/.config/muse/auth.json` |
+| Grok | Weekly | Device code |
 
 The **All usage** figure averages the windows you can actually code with. Claude's
 Fable window and Mistral's API credit are left out: neither is spendable on

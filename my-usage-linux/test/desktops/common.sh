@@ -81,12 +81,12 @@ install_marks() {
 # fontconfig, when Pango draws its box with the code in it.
 check_marks() {
   check "$1: each limit's mark in the marks' font" "$(grep -o 'font_family="usagetop marks"' <<< "$3" | wc -l)" "^$BAR_LIMITS$"
-  check "$1: and no provider's name" "$(grep -oE 'Claude|ChatGPT|Kimi|Mistral|Muse|Antigravity' <<< "$3" | tr '\n' ' ')" '^$'
+  check "$1: and no provider's name" "$(grep -oE 'Claude|ChatGPT|Kimi|Mistral|Muse|Antigravity|Grok' <<< "$3" | tr '\n' ' ')" '^$'
   check "fontconfig has the marks' font" "$(fc-list | grep -i 'usagetop marks' | sed 's/:.*//')" '/\.local/share/fonts/usagetop-marks\.otf$'
   local code with without differ
   # Fontconfig as it is, less the user's fonts: where the marks' font is.
   printf '<fontconfig><dir>/usr/share/fonts</dir><cachedir>/tmp/fc-hidden</cachedir></fontconfig>' > /tmp/fonts-hidden.conf
-  for code in E000 E001 E002 E003 E004 E005; do
+  for code in E000 E001 E002 E003 E004 E005 E006; do
     printf '<span font_family="usagetop marks">&#x%s;</span>' "$code" > /tmp/mark.txt
     pango-view -q --markup --dpi 96 --font "Noto Sans 30" --margin 4 -o "/tmp/mark-$code.png" /tmp/mark.txt
     FONTCONFIG_FILE=/tmp/fonts-hidden.conf pango-view -q --markup --dpi 96 --font "Noto Sans 30" --margin 4 -o "/tmp/mark-$code-hidden.png" /tmp/mark.txt

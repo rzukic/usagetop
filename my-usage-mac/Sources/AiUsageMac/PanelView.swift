@@ -415,7 +415,7 @@ private struct Onboarding: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Add your subscriptions")
                     .font(.system(size: 15, weight: .semibold, design: .rounded))
-                Text("usagetop asks Claude, ChatGPT, Mistral, Kimi, Muse and Antigravity for what is left, and keeps the history on this Mac. Add the ones you have and sign in or paste a key. A server is optional.")
+                Text("usagetop asks Claude, ChatGPT, Mistral, Kimi, Muse, Antigravity and Grok for what is left, and keeps the history on this Mac. Add the ones you have and sign in or paste a key. A server is optional.")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

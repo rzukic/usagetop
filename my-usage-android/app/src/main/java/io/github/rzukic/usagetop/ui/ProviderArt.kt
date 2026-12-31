@@ -15,5 +15,6 @@ object ProviderArt {
         ProviderId.KIMI -> R.drawable.ic_logo_kimi
         ProviderId.MUSE -> R.drawable.ic_logo_muse
         ProviderId.ANTIGRAVITY -> R.drawable.ic_logo_antigravity
+        ProviderId.GROK -> R.drawable.ic_logo_grok
     }
 }

@@ -11,8 +11,9 @@ namespace AiUsage.Auth;
 /// every copy of Antigravity, as Google's own documentation for installed apps
 /// expects.
 /// Mistral and Moonshot have no OAuth server at all -- they only issue static API
-/// keys, so they are not listed here. Muse has one, but it signs in with a device
-/// code rather than a redirect, so it lives in <see cref="DeviceLogin"/>.
+/// keys, so they are not listed here. Muse and Grok sign in with a device code
+/// rather than a redirect, in <see cref="DeviceLogin"/>; Grok is listed all the
+/// same, because its token has to be renewed like the others'.
 /// </summary>
 public sealed record OAuthConfig(
     ProviderId ProviderId,
@@ -79,7 +80,25 @@ public sealed record OAuthConfig(
         },
         ClientSecret: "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"); // gitleaks:allow (public: it ships in every Antigravity install)
 
-    public static readonly IReadOnlyList<OAuthConfig> All = [Claude, ChatGpt, Antigravity];
+    /// <summary>
+    /// The Grok CLI's own public client. The CLI also asks for the account's
+    /// conversations and files; these two scopes are all the credits endpoint
+    /// needs. The refresh token is replaced at every renewal, so a session must
+    /// never be shared with the CLI or with another copy of this app.
+    /// </summary>
+    public static readonly OAuthConfig Grok = new(
+        ProviderId.Grok,
+        AuthorizeUrl: "",
+        "https://auth.x.ai/oauth2/token",
+        "b1a00492-073a-47ea-816f-4c329264a828",
+        "offline_access grok-cli:access",
+        CallbackPath: "",
+        FixedPort: null);
+
+    /// <summary>False for a provider that is only listed for its renewals: it signs in with a device code.</summary>
+    public bool Redirects => AuthorizeUrl.Length > 0;
+
+    public static readonly IReadOnlyList<OAuthConfig> All = [Claude, ChatGpt, Antigravity, Grok];
 
     public static OAuthConfig? ForProvider(ProviderId id) => All.FirstOrDefault(c => c.ProviderId == id);
 }

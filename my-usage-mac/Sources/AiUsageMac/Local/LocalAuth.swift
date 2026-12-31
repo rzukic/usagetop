@@ -42,11 +42,21 @@ struct OAuthClient: Sendable {
         extra: [("access_type", "offline"), ("prompt", "consent")], jsonTokenRequest: false,
         secret: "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") // gitleaks:allow (public: it ships in every Antigravity install)
 
+    /// The Grok CLI's own client. It signs in with a device code (`LocalAuth.Device`)
+    /// and is listed here for its renewals: the refresh token is replaced at every
+    /// one, so a session is never shared with the CLI or a server. The CLI also asks
+    /// for conversations and files; these two scopes are all the credits need.
+    static let grok = OAuthClient(
+        provider: "grok", authorizeURL: "", tokenURL: "https://auth.x.ai/oauth2/token",
+        clientId: "b1a00492-073a-47ea-816f-4c329264a828", scopes: "offline_access grok-cli:access",
+        callbackPath: "", fixedPort: nil, extra: [], jsonTokenRequest: false, secret: nil)
+
     static func of(_ provider: String) -> OAuthClient? {
         switch provider {
         case "claude": claude
         case "chatgpt": chatGPT
         case "antigravity": antigravity
+        case "grok": grok
         default: nil
         }
     }
@@ -123,7 +133,8 @@ enum LocalAuth {
             ])
         } else {
             var fields = [("grant_type", "refresh_token"), ("refresh_token", refreshToken),
-                          ("client_id", client.clientId), ("scope", client.scopes)]
+                          ("client_id", client.clientId)]
+            if !client.authorizeURL.isEmpty { fields.append(("scope", client.scopes)) }
             if let secret = client.secret { fields.append(("client_secret", secret)) }
             reply = try await Net.postForm(client.tokenURL, headers: ["Accept": "application/json"], fields: fields)
         }
@@ -131,7 +142,7 @@ enum LocalAuth {
         return try session(reply, keeping: refreshToken)
     }
 
-    private static func session(_ reply: Net.Reply, keeping refresh: String?) throws -> Session {
+    fileprivate static func session(_ reply: Net.Reply, keeping refresh: String?) throws -> Session {
         guard let json = reply.json, let access = JSON.text(json, "access_token") else {
             throw OAuthError.failed("No access token in the reply")
         }
@@ -158,14 +169,28 @@ enum LocalAuth {
         return find(claims)
     }
 
-    // MARK: Muse
+    // MARK: Device codes
 
-    /// Meta's device sign-in, the one the Muse Code CLI uses: a code to approve
-    /// in the browser, then polling until a token appears. It does not expire,
-    /// so there is nothing to renew.
-    enum Muse {
-        private static let auth = "https://auth.meta.com"
-        private static let clientId = "1031625952748946"
+    /// A device sign-in, the one the Muse Code and Grok CLIs use: a code to
+    /// approve in the browser, then polling until a token appears. Muse's does
+    /// not expire, so there is nothing to renew; Grok's is renewed as `OAuthClient.grok`.
+    struct Device: Sendable {
+        let startURL: String
+        let tokenURL: String
+        let clientId: String
+        let scopes: String?
+
+        static func of(_ provider: String) -> Device? {
+            switch provider {
+            case "muse":
+                Device(startURL: "https://auth.meta.com/oidc/device/authorization/",
+                       tokenURL: "https://auth.meta.com/oidc/device/token/", clientId: "1031625952748946", scopes: nil)
+            case "grok":
+                Device(startURL: "https://auth.x.ai/oauth2/device/code", tokenURL: OAuthClient.grok.tokenURL,
+                       clientId: OAuthClient.grok.clientId, scopes: OAuthClient.grok.scopes)
+            default: nil
+            }
+        }
 
         struct Started: Sendable {
             let deviceCode: String
@@ -175,9 +200,9 @@ enum LocalAuth {
             let expiresIn: Double
         }
 
-        static func start() async throws -> Started {
-            let reply = try await Net.postForm("\(auth)/oidc/device/authorization/", headers: ["Accept": "application/json"],
-                                               fields: [("client_id", clientId)])
+        func start() async throws -> Started {
+            let fields = [("client_id", clientId)] + (scopes.map { [("scope", $0)] } ?? [])
+            let reply = try await Net.postForm(startURL, headers: ["Accept": "application/json"], fields: fields)
             guard (200..<300).contains(reply.code), let json = reply.json else {
                 throw OAuthError.failed("Sign-in could not be started (HTTP \(reply.code))")
             }
@@ -190,18 +215,17 @@ enum LocalAuth {
                            expiresIn: min(max(JSON.number(json, "expires_in") ?? 900, 60), 1800))
         }
 
-        static func awaitToken(_ started: Started) async throws -> String {
+        func awaitSession(_ started: Started) async throws -> Session {
             var interval = started.interval
             let deadline = Date().addingTimeInterval(started.expiresIn)
             while Date() < deadline {
                 try await Task.sleep(for: .seconds(interval))
-                let reply = try await Net.postForm("\(auth)/oidc/device/token/", headers: ["Accept": "application/json"], fields: [
+                let reply = try await Net.postForm(tokenURL, headers: ["Accept": "application/json"], fields: [
                     ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                     ("device_code", started.deviceCode), ("client_id", clientId),
                 ])
                 if (200..<300).contains(reply.code) {
-                    guard let token = JSON.text(reply.json, "access_token") else { throw OAuthError.failed("Sign-in returned no token") }
-                    return token
+                    return try LocalAuth.session(reply, keeping: nil)
                 }
                 switch JSON.text(reply.json, "error") {
                 case "authorization_pending": continue

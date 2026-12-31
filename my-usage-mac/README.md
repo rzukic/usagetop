@@ -71,12 +71,12 @@ starts empty.
 
 - *Without a server* (`Local/`): the app is the server. Claude, ChatGPT and
   Antigravity sign in in the browser, which is sent back to a port on this Mac
-  that catches the code; Muse approves a device code. The providers are the
+  that catches the code; Muse and Grok approve a device code. The providers are the
   twins of `my-usage-win/src/AiUsage.Core/Providers`, asked every five minutes
   (two while a window is being spent), and history is kept for 40 days in
   `~/Library/Application Support/usagetop/history.json`, by the server's rules.
-  Sign-ins and keys stay in the Keychain. A Claude or ChatGPT account signed in
-  here should not also be signed in on a server: their renewals are single-use.
+  Sign-ins and keys stay in the Keychain. A Claude, ChatGPT or Grok sign-in made
+  here stays here: their renewals are single-use, so a server signs in for itself.
 - *With a server*: the server's accounts. It runs the sign-in (paste back what
   the page shows, or approve a device code), and never hands a key or a session
   back; this only ever replaces one.

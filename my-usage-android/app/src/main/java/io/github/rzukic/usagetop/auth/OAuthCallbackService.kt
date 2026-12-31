@@ -42,11 +42,12 @@ class OAuthCallbackService : Service() {
             return START_NOT_STICKY
         }
 
-        // Muse approves a code in the browser instead of redirecting to a
+        // Muse and Grok approve a code in the browser instead of redirecting to a
         // socket, but the wait is just as long, so it is owned here too.
-        if (provider == ProviderId.MUSE) {
+        val device = DeviceLogin.forProvider(provider)
+        if (device != null) {
             startForegroundCompat(provider)
-            awaitDeviceApproval(provider)
+            awaitDeviceApproval(device)
             return START_REDELIVER_INTENT
         }
 
@@ -150,10 +151,11 @@ class OAuthCallbackService : Service() {
     }
 
     /** Starts a device-code sign-in, then polls until the browser approves it. */
-    private fun awaitDeviceApproval(provider: ProviderId) {
+    private fun awaitDeviceApproval(client: DeviceLogin.Client) {
+        val provider = client.providerId
         scope.launch {
             val started = try {
-                DeviceLogin.start()
+                DeviceLogin.start(client)
             } catch (t: Throwable) {
                 Log.e(TAG, "cannot start device sign-in", t)
                 fail(provider, t.message ?: "Sign-in could not be started")
@@ -163,8 +165,8 @@ class OAuthCallbackService : Service() {
             OAuthSession.publishAuthorizeUrl(started.verificationUrl)
 
             try {
-                val token = DeviceLogin.awaitToken(started)
-                Credentials(this@OAuthCallbackService).setToken(provider, token)
+                val session = DeviceLogin.awaitSession(client, started)
+                DeviceLogin.store(client, Credentials(this@OAuthCallbackService), session)
                 OAuthSession.publishResult(OAuthSession.Result.Success(provider))
                 Log.i(TAG, "${provider.key} signed in")
             } catch (t: Throwable) {

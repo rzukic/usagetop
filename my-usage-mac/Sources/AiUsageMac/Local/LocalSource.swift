@@ -52,7 +52,7 @@ actor LocalSource: UsageBackend {
         var accounts: [Account] = []
     }
 
-    private static let order = ["claude", "chatgpt", "mistral", "kimi", "muse", "antigravity"]
+    private static let order = ["claude", "chatgpt", "mistral", "kimi", "muse", "antigravity", "grok"]
     /// How often the providers are asked: as the server does while nothing moves,
     /// and more often while a window is being spent.
     private static let idle: TimeInterval = 300
@@ -317,16 +317,16 @@ actor LocalSource: UsageBackend {
         lastRound = nil
     }
 
-    /// A browser sign-in caught on this Mac ("browser"), or Muse's device code
-    /// ("device"). Either finishes by itself; `signInStatus` says when.
+    /// A browser sign-in caught on this Mac ("browser"), or a device code (Muse, Grok:
+    /// "device"). Either finishes by itself; `signInStatus` says when.
     func startSignIn(_ key: String) async throws -> SignInStep {
         guard let account = vault.accounts.first(where: { $0.key == key }) else { throw OAuthError.failed("No such account") }
         catchers.removeValue(forKey: key)?.cancel()
 
-        if account.provider == "muse" {
-            let started = try await LocalAuth.Muse.start()
+        if let device = LocalAuth.Device.of(account.provider) {
+            let started = try await device.start()
             signIns[key] = "pending"
-            Task { await self.finishDevice(key, started) }
+            Task { await self.finishDevice(key, device, started) }
             return SignInStep(kind: "device", url: started.url, userCode: started.userCode,
                               instructions: "Open the page and enter the code. This finishes by itself once you approve.")
         }
@@ -378,14 +378,16 @@ actor LocalSource: UsageBackend {
         await MainActor.run { NSApp.activate() }
     }
 
-    private func finishDevice(_ key: String, _ started: LocalAuth.Muse.Started) async {
+    private func finishDevice(_ key: String, _ device: LocalAuth.Device, _ started: LocalAuth.Device.Started) async {
         do {
-            let token = try await LocalAuth.Muse.awaitToken(started)
+            let session = try await device.awaitSession(started)
+            let renews = vault.accounts.contains { $0.key == key && OAuthClient.of($0.provider) != nil }
             update(key) { account in
-                account.token = token
-                account.refresh = nil
-                account.expiresAt = nil
+                account.token = session.access
+                account.refresh = renews ? session.refresh : nil
+                account.expiresAt = renews ? session.expiresAt?.timeIntervalSince1970 : nil
             }
+            renewed[key] = nil
             signIns[key] = "done"
             lastRound = nil
         } catch {

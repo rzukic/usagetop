@@ -8,8 +8,9 @@ import io.github.rzukic.usagetop.data.ProviderId
  * Both are public clients (no secret) using authorization code + PKCE, and both
  * accept a loopback redirect, so the app can run its own callback listener.
  * Mistral and Moonshot have no OAuth server at all -- they only issue static
- * API keys, so they are not listed here. Muse has one, but it signs in with a
- * device code rather than a redirect, so it lives in [DeviceLogin].
+ * API keys, so they are not listed here. Muse and Grok sign in with a device
+ * code rather than a redirect, in [DeviceLogin]; Grok is listed all the same,
+ * because its token has to be renewed like the others'.
  */
 enum class OAuthConfig(
     val providerId: ProviderId,
@@ -74,7 +75,26 @@ enum class OAuthConfig(
         // the account has approved this client before.
         extraAuthParams = mapOf("access_type" to "offline", "prompt" to "consent"),
         clientSecret = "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", // gitleaks:allow (public: it ships in every Antigravity install)
+    ),
+
+    /**
+     * The Grok CLI's own public client. The CLI also asks for the account's
+     * conversations and files; these two scopes are all the credits endpoint
+     * needs. The refresh token is replaced at every renewal, so a session must
+     * never be shared with the CLI or with a server.
+     */
+    GROK(
+        providerId = ProviderId.GROK,
+        authorizeUrl = "",
+        tokenUrl = "https://auth.x.ai/oauth2/token",
+        clientId = "b1a00492-073a-47ea-816f-4c329264a828",
+        scopes = "offline_access grok-cli:access",
+        callbackPath = "",
+        fixedPort = null,
     );
+
+    /** False for a provider that is only listed for its renewals: it signs in with a device code. */
+    val redirects: Boolean get() = authorizeUrl.isNotEmpty()
 
     companion object {
         fun forProvider(id: ProviderId): OAuthConfig? = values().firstOrNull { it.providerId == id }

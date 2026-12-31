@@ -292,6 +292,8 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 .p-muse { --tone: #0b49b0; }
 .p-mistral { --tone: #e0ac00; }
 .p-kimi { --tone: #8b8a86; }
+/* Grok's mark is black, and ChatGPT has that: a hue nobody else is near. */
+.p-grok { --tone: #a61e6d; }
 /* What is a subscription's own on the main page is drawn in it. */
 .sub, .only { --data: var(--tone); }
 .chart .spend { fill: var(--tone); }
@@ -350,6 +352,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 :root[data-theme="dark"] .p-muse { --tone: #1f5fd6; }
 :root[data-theme="dark"] .p-mistral { --tone: #ffcf1f; }
 :root[data-theme="dark"] .p-kimi { --tone: #7f7e7a; }
+:root[data-theme="dark"] .p-grok { --tone: #f08fd0; }
 
 /* ---- Phone ---- */
 

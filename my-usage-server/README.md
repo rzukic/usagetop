@@ -26,6 +26,7 @@ dotnet run --project src/AiUsage.Server -- key mistral       # paste the API key
 dotnet run --project src/AiUsage.Server -- key kimi
 dotnet run --project src/AiUsage.Server -- signin muse       # device code
 dotnet run --project src/AiUsage.Server -- signin antigravity # paste the address the browser lands on
+dotnet run --project src/AiUsage.Server -- signin grok       # device code
 dotnet run --project src/AiUsage.Server -- signin claude     # paste the code the page shows
 dotnet run --project src/AiUsage.Server -- signin chatgpt    # paste the address the browser lands on
 dotnet run --project src/AiUsage.Server -- status
@@ -36,7 +37,7 @@ dotnet run --project src/AiUsage.Server -- status
 | *(none)* or `run` | Run the server |
 | `status` | What every provider last reported |
 | `refresh` | Ask every provider now (at most once every 30 seconds) |
-| `signin <provider>` | Sign in to `claude`, `chatgpt`, `muse` or `antigravity` |
+| `signin <provider>` | Sign in to `claude`, `chatgpt`, `muse`, `antigravity` or `grok` |
 | `key <provider>` | Store an API key for `mistral` or `kimi` |
 | `signout <provider>` | Forget a provider's credentials |
 | `token` | Print the token clients must send |
@@ -120,7 +121,7 @@ CLI cannot be moved; sign in on the server for those.
 
 ### Sign in on the server, not by copying
 
-Claude's and ChatGPT's refresh tokens are single-use. If the server were given a
+Claude's, ChatGPT's and Grok's refresh tokens are single-use. If the server were given a
 session that an app or a CLI still holds, whichever renewed first would sign the
 other out. So `signin` creates a session of the server's own, and the apps should
 stop holding one for any provider the server looks after. API keys and Muse's
@@ -143,6 +144,22 @@ without either signing the other out. It needs the `cloud-platform` scope, the
 narrowest the quota endpoint accepts, which also lets the token call Google
 Cloud APIs as the account; keep `AIUSAGE_SECRET` set. The endpoint only answers
 a client that names itself as Antigravity, so the server does.
+
+### Grok
+
+The weekly credits are read from the endpoint the Grok CLI asks. The Grok app,
+Grok Build and Grok Bot spend the same ones, from SuperGrok or X Premium; xAI
+calls both plans "SuperGrok", so the History page has no price for it.
+
+`signin grok` shows a code to approve at xAI, through the Grok CLI's own client
+but with only two of its scopes, `offline_access` and `grok-cli:access`: the CLI
+also asks for conversations and files. The access token lasts six hours and the
+refresh token is replaced at every renewal, so never copy a session out of
+`~/.grok/auth.json`; the server and each app sign in for themselves.
+
+The answer leaves the used share out while nothing has been used. That counts as
+nothing used only inside a period that is running; otherwise the last reading
+stays, marked as old.
 
 ## Settings
 

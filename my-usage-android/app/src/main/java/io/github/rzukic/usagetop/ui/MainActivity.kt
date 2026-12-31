@@ -105,6 +105,7 @@ class MainActivity : AppCompatActivity() {
         binding.chatgptSignIn.setOnClickListener { signIn(OAuthConfig.CHATGPT.providerId) }
         binding.museSignIn.setOnClickListener { signIn(ProviderId.MUSE) }
         binding.antigravitySignIn.setOnClickListener { signIn(OAuthConfig.ANTIGRAVITY.providerId) }
+        binding.grokSignIn.setOnClickListener { signIn(ProviderId.GROK) }
         binding.mistralGetKey.setOnClickListener { openUrl(MISTRAL_KEYS) }
         binding.kimiGetKey.setOnClickListener { openUrl(KIMI_KEYS) }
 
@@ -230,6 +231,7 @@ class MainActivity : AppCompatActivity() {
             ProviderId.KIMI to binding.kimiCard,
             ProviderId.MUSE to binding.museCard,
             ProviderId.ANTIGRAVITY to binding.antigravityCard,
+            ProviderId.GROK to binding.grokCard,
         )
     }
 
@@ -662,6 +664,7 @@ class MainActivity : AppCompatActivity() {
         binding.chatgptSignIn.isEnabled = !busy
         binding.museSignIn.isEnabled = !busy
         binding.antigravitySignIn.isEnabled = !busy
+        binding.grokSignIn.isEnabled = !busy
         binding.btnRefresh.isEnabled = !busy
         binding.btnSave.isEnabled = !busy
     }
@@ -751,6 +754,7 @@ class MainActivity : AppCompatActivity() {
         binding.kimiStatus.text = describe(snapshot, ProviderId.KIMI)
         binding.museStatus.text = describe(snapshot, ProviderId.MUSE)
         binding.antigravityStatus.text = describe(snapshot, ProviderId.ANTIGRAVITY)
+        binding.grokStatus.text = describe(snapshot, ProviderId.GROK)
     }
 
     private fun describe(snapshot: Snapshot?, id: ProviderId): String {

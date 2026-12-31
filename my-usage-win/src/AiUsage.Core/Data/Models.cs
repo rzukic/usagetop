@@ -8,6 +8,7 @@ public enum ProviderId
     Kimi,
     Muse,
     Antigravity,
+    Grok,
 }
 
 public enum UsageState
@@ -28,9 +29,10 @@ public static class ProviderCatalog
     public static readonly ProviderInfo Kimi = new(ProviderId.Kimi, "kimi", "Kimi", "K");
     public static readonly ProviderInfo Muse = new(ProviderId.Muse, "muse", "Muse", "U");
     public static readonly ProviderInfo Antigravity = new(ProviderId.Antigravity, "antigravity", "Antigravity", "A");
+    public static readonly ProviderInfo Grok = new(ProviderId.Grok, "grok", "Grok", "X");
 
     public static readonly IReadOnlyList<ProviderInfo> All =
-        [Claude, ChatGpt, Mistral, Kimi, Muse, Antigravity];
+        [Claude, ChatGpt, Mistral, Kimi, Muse, Antigravity, Grok];
 
     public static ProviderInfo Of(ProviderId id) => All.First(p => p.Id == id);
 

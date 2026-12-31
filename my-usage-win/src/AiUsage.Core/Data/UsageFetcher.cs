@@ -18,6 +18,7 @@ public sealed class UsageFetcher
         new KimiProvider(),
         new MuseProvider(),
         new AntigravityProvider(),
+        new GrokProvider(),
     ];
 
     private readonly IReadOnlyList<IUsageProvider> _providers;

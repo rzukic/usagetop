@@ -135,6 +135,7 @@ public static class Status
         [ProviderId.Kimi] = '\uE003',
         [ProviderId.Muse] = '\uE004',
         [ProviderId.Antigravity] = '\uE005',
+        [ProviderId.Grok] = '\uE006',
     };
 
     public const string MarksFont = "usagetop marks";

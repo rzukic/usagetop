@@ -95,8 +95,7 @@ object OAuthFlow {
                     "grant_type" to "refresh_token",
                     "refresh_token" to refreshToken,
                     "client_id" to config.clientId,
-                    "scope" to config.scopes,
-                ) + secret(config)
+                ) + (if (config.redirects) "&scope=${encode(config.scopes)}" else "") + secret(config)
                 Http.postForm(config.tokenUrl, JSON_HEADERS, body)
             }
 

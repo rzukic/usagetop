@@ -511,8 +511,8 @@ public partial class MainWindow : Window
         header.Children.Add(status);
         stack.Children.Add(header);
 
-        // The providers with a real browser sign-in, and Muse's device code.
-        if (OAuthConfig.ForProvider(info.Id) is { } config)
+        // The providers with a real browser sign-in, and the ones with a device code.
+        if (OAuthConfig.ForProvider(info.Id) is { Redirects: true } config)
         {
             var button = new Button
             {
@@ -525,16 +525,16 @@ public partial class MainWindow : Window
             button.Click += (_, _) => _ = SignInAsync(config);
             stack.Children.Add(button);
         }
-        else if (info.Id == ProviderId.Muse)
+        else if (DeviceLogin.ForProvider(info.Id) is { } device)
         {
             var button = new Button
             {
-                Content = "Sign in with Meta",
+                Content = $"Sign in with {device.Company}",
                 Style = (Style)FindResource("PillButton"),
                 Margin = new Thickness(0, 10, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
             };
-            button.Click += (_, _) => _ = SignInMuseAsync();
+            button.Click += (_, _) => _ = SignInWithCodeAsync(device);
             stack.Children.Add(button);
         }
 
@@ -553,7 +553,8 @@ public partial class MainWindow : Window
             stack.Children.Add(link);
         }
 
-        stack.Children.Add(SecretField(info.Id));
+        // A Grok token lapses in hours and one from its CLI must not be shared, so there is nothing to paste.
+        if (info.Id != ProviderId.Grok) stack.Children.Add(SecretField(info.Id));
 
         if (info.Id == ProviderId.Kimi)
         {
@@ -872,28 +873,32 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task SignInMuseAsync()
+    private async Task SignInWithCodeAsync(DeviceLogin.Client client)
     {
         SetBusy(true);
-        _statusLabels[ProviderId.Muse].Text = "Signing in…";
+        _statusLabels[client.ProviderId].Text = "Signing in…";
 
         try
         {
-            var started = await DeviceLogin.StartAsync();
-            var dialog = new DeviceCodeWindow(started.UserCode, started.VerificationUrl) { Owner = this };
+            var started = await DeviceLogin.StartAsync(client);
+            var dialog = new DeviceCodeWindow(started.UserCode, started.VerificationUrl)
+            {
+                Owner = this,
+                Title = $"Sign in with {client.Company}",
+            };
             dialog.Show();
             OpenUrl(started.VerificationUrl);
 
-            var token = await DeviceLogin.AwaitTokenAsync(started);
+            var session = await DeviceLogin.AwaitSessionAsync(client, started);
             dialog.Close();
 
-            App.Repository.Credentials.SetToken(ProviderId.Muse, token);
+            DeviceLogin.Store(client, App.Repository.Credentials, session);
             LoadSettings();
             await RefreshAsync();
         }
         catch (Exception exception)
         {
-            _statusLabels[ProviderId.Muse].Text = $"Sign-in failed: {exception.Message}";
+            _statusLabels[client.ProviderId].Text = $"Sign-in failed: {exception.Message}";
         }
         finally
         {

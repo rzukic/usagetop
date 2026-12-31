@@ -11,6 +11,7 @@ const PROVIDERS = [
   { key: 'kimi', name: 'Kimi', kind: 'key' },
   { key: 'muse', name: 'Muse', kind: 'signin' },
   { key: 'antigravity', name: 'Antigravity', kind: 'signin' },
+  { key: 'grok', name: 'Grok', kind: 'signin' },
 ];
 
 const TOKEN_KEY = 'aiusage-token';
